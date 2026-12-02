@@ -23,7 +23,7 @@
 
 ### A2. Endpoint selection (`internal/protocol/responses.go`)
 
-`config.EffectiveAPI(provider, model)` picks `/v1/chat/completions` (`openai-compatible`) or `/v1/responses` (`openai-responses`): a model's `api` override wins, otherwise the provider default. The Responses translator emits `instructions`, `input` items (`message`, `function_call`, `function_call_output`, `input_image`), `reasoning.effort` (+ `summary: "auto"`), and the Claude `thinking`/`output_config` extras; it streams `response.output_text.delta` / `response.reasoning_*` deltas and emits function calls from `response.output_item.done` (falling back to the `response.completed` payload). Probes (`/api/v1/providers/test*`) use the same selection and report `endpoint`.
+The provider's `api` picks `/v1/chat/completions` (`openai-compatible`) or `/v1/responses` (`openai-responses`) for every model. The Responses translator emits `instructions`, `input` items (`message`, `function_call`, `function_call_output`, `input_image`), `reasoning.effort` (+ `summary: "auto"`), and the Claude `thinking`/`output_config` extras; it streams `response.output_text.delta` / `response.reasoning_*` deltas and emits function calls from `response.output_item.done` (falling back to the `response.completed` payload). Probes (`/api/v1/providers/test*`) use the same selection and report `endpoint`.
 
 ### B. DC AI catalog (`internal/dcai/catalog.go`)
 

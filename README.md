@@ -21,7 +21,7 @@ Use **[DC AI](https://dc-ai.dabeecao.org)** models (`https://dc-ai.dabeecao.org/
   | Mistral reasoning | `reasoning_effort` |
   | DeepSeek, GPT, Gemini, Grok, GLM, others | `thinking: {type: "enabled"/"disabled"}` + `reasoning_effort` |
   On `/v1/responses` the effort is sent as `reasoning.effort` (Claude adds the same `thinking`/`output_config`). Efforts are clamped to what the model supports; "off" is only sent to models that can actually disable thinking. Capability detection uses DC AI's `/v1/models` metadata (`supports_thinking`, `supports_tools`, `max_output_tokens`, `modalities`, `supported_endpoints`) and dc-ai-copilot's per-family tables.
-- **Chat Completions or Responses — your choice.** Pick the default DC AI endpoint (`/v1/chat/completions` or `/v1/responses`) in **Studio → Account**, and override it per model from the Models tab (or `agy-dc-ai models endpoint …`).
+- **Chat Completions or Responses — your choice.** Pick the DC AI endpoint (`/v1/chat/completions` or `/v1/responses`) in **Studio → Account** (or `agy-dc-ai models endpoint …`).
 - **Every thinking level in the picker.** Each model's full ladder from dc-ai-copilot is exposed, including `None` for models that can disable thinking and `Max` (e.g. DeepSeek: None · Low · High · Max). The model's default effort is pre-selected.
 - **Antigravity-native translation.** Gemini wire ⇄ OpenAI Chat Completions / Responses with streaming, tool calls, images, `reasoning_content` streamed as thoughts and replayed on tool-call turns, cache-hit telemetry.
 - **Vision awareness & smart routing.** Text-only models (e.g. DeepSeek) can auto-reroute image requests to a vision model; background utility calls (titles, `/compact`) go to a fast model at low effort; automatic fallback on 429/5xx with circuit breakers.
@@ -60,8 +60,7 @@ agy-dc-ai models list           # see Antigravity IDs, inputs, reasoning ladders
 agy-dc-ai models refresh        # pick up new DC AI models later
 agy-dc-ai models disable gemini-3.6-flash
 agy-dc-ai usage                 # quota, balance, recent window costs
-agy-dc-ai models endpoint responses             # default endpoint → /v1/responses
-agy-dc-ai models endpoint chat deepseek-v4.1-flash  # per-model override
+agy-dc-ai models endpoint responses   # use /v1/responses (or: chat)
 agy-dc-ai test --model claude-sonnet-4-6
 agy-dc-ai test-tools --model deepseek-v4-flash
 agy-dc-ai doctor
@@ -75,7 +74,7 @@ Pick a model in Antigravity, or call it explicitly with an effort suffix, e.g. `
 |---|---|
 | `agy-dc-ai login [--api-key-env VAR] [--base-url URL] [--api chat\|responses] [--enable-all] [--sync] [--json]` | Save the DC AI key, fetch models, sync Antigravity |
 | `agy-dc-ai models [list\|refresh\|enable\|disable] [ids…\|all]` | Manage DC AI models |
-| `agy-dc-ai models endpoint <chat\|responses\|default> [ids…]` | Default endpoint (no ids) or per-model override |
+| `agy-dc-ai models endpoint <chat\|responses>` | Choose the DC AI endpoint for all models |
 | `agy-dc-ai usage [--json]` | DC AI quota, daily usage, balance and recent window costs |
 | `agy-dc-ai test` / `test-tools [--model id]` | Probe chat / tool calling through the gateway |
 | `agy-dc-ai serve [--port 24190]` | Run the loopback gateway |

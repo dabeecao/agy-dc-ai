@@ -585,7 +585,7 @@ func DisplayName(name, id string) string {
 }
 
 // MergeModels merges freshly fetched models into an existing list, keeping the
-// user's enabled flag, alias, roles, endpoint override and display name for
+// user's enabled flag, alias, roles, tags and display name for
 // models that already exist (reasoning capabilities are always re-inferred). New models are added with enableNew. Models no longer
 // served by DC AI are dropped.
 func MergeModels(existing []config.ModelConfig, fetched []config.ModelConfig, enableNew bool) []config.ModelConfig {
@@ -606,7 +606,6 @@ func MergeModels(existing []config.ModelConfig, fetched []config.ModelConfig, en
 			if old.Name != "" {
 				f.Name = old.Name
 			}
-			f.API = old.API
 		} else {
 			f.Enabled = enableNew
 		}

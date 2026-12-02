@@ -206,8 +206,6 @@ type providerActionReq struct {
 	AuthType      string            `json:"auth"`
 	APIKey        string            `json:"apiKey"`
 	CustomHeaders map[string]string `json:"customHeaders"`
-	// ModelAPI forces the probe endpoint ("openai-compatible"/"openai-responses"); empty uses config.
-	ModelAPI string `json:"modelApi"`
 }
 
 func isMaskedInput(v string) bool {
@@ -490,13 +488,10 @@ type probeResult struct {
 	err       error
 }
 
-// runProbe translates gReq for the model's effective endpoint (chat
-// completions or responses), sends it unary, and converts the reply.
-func (s *Server) runProbe(ctx context.Context, prov config.ProviderConfig, model config.ModelConfig, gReq *protocol.GeminiRequest, effort, apiOverride string) probeResult {
-	api := config.EffectiveAPI(prov, model)
-	if a := config.NormalizeModelAPI(apiOverride); a != "" {
-		api = a
-	}
+// runProbe translates gReq for the provider's endpoint (chat completions or
+// responses), sends it unary, and converts the reply.
+func (s *Server) runProbe(ctx context.Context, prov config.ProviderConfig, model config.ModelConfig, gReq *protocol.GeminiRequest, effort string) probeResult {
+	api := config.NormalizeAPIType(prov.API)
 	opts := protocol.TranslateOptions{Model: model, EffortOverride: effort}
 	var payload any
 	var err error
@@ -609,7 +604,7 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	if model.Thinking.CanDisable {
 		effort = "none"
 	}
-	res := s.runProbe(ctx, prov, model, gReq, effort, req.ModelAPI)
+	res := s.runProbe(ctx, prov, model, gReq, effort)
 	if res.err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": false, "providerId": prov.ID, "modelId": modelID, "endpoint": res.endpoint,
@@ -685,7 +680,7 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 	if model.Thinking.CanDisable {
 		effort = "none"
 	}
-	res := s.runProbe(ctx, prov, model, gReq, effort, req.ModelAPI)
+	res := s.runProbe(ctx, prov, model, gReq, effort)
 	if res.err != nil && res.gResp == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": false, "providerId": prov.ID, "modelId": modelID, "endpoint": res.endpoint,

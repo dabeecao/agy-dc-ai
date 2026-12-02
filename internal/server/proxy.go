@@ -273,7 +273,7 @@ func (s *Server) executeOpenAITarget(
 	isStream bool,
 	wantSSE bool,
 ) (int, int64, protocol.UsageSnapshot, error) {
-	useResponses := config.EffectiveAPI(target.Provider, target.Model) == config.APIResponses
+	useResponses := config.NormalizeAPIType(target.Provider.API) == config.APIResponses
 	topts := protocol.TranslateOptions{
 		Model:          target.Model,
 		Stream:         isStream,

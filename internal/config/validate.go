@@ -103,10 +103,6 @@ func ValidateConfig(cfg *Config) error {
 			if m.DefaultMaxOut > m.MaxTokens {
 				m.DefaultMaxOut = m.MaxTokens
 			}
-			m.API = NormalizeModelAPI(m.API)
-			if m.API != "" && !allowedAPITypes[m.API] {
-				return fmt.Errorf("provider %q model %q: unsupported api %q", p.ID, m.ID, m.API)
-			}
 			m.Thinking.Format = strings.TrimSpace(m.Thinking.Format)
 			if !allowedReasoningFormats[m.Thinking.Format] {
 				return fmt.Errorf("provider %q model %q: unsupported thinking.format %q", p.ID, m.ID, m.Thinking.Format)

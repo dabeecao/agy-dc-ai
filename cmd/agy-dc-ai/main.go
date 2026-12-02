@@ -88,7 +88,7 @@ func printUsage() {
 Usage:
   agy-dc-ai login [--api-key-env DC_AI_API_KEY] [--api chat|responses]  Save DC AI key, fetch models, sync Antigravity
   agy-dc-ai models [list|refresh|enable|disable] [ids...|all]      Manage DC AI models
-  agy-dc-ai models endpoint <chat|responses|default> [ids...]      Default endpoint (no ids) or per-model override
+  agy-dc-ai models endpoint <chat|responses>                       Choose the DC AI endpoint for all models
   agy-dc-ai usage [--json]                                         Show DC AI quota, balance & recent costs
   agy-dc-ai test [--model id]                                      Probe a DC AI model via the gateway
   agy-dc-ai test-tools [--model id]                                Verify tool calling for a DC AI model

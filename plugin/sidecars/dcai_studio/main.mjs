@@ -1423,12 +1423,12 @@ const HTML = `<!DOCTYPE html>
           <div class="field"><label for="acct-url">Base URL</label><input type="text" id="acct-url" placeholder="https://dc-ai.dabeecao.org/v1" autocomplete="off" /></div>
           <div class="field"><label for="acct-key">API key</label><input type="password" id="acct-key" placeholder="sk-…" autocomplete="off" /></div>
           <div class="field">
-            <label for="acct-api">Default endpoint</label>
+            <label for="acct-api">Endpoint</label>
             <select id="acct-api">
               <option value="openai-compatible">Chat Completions (/v1/chat/completions)</option>
               <option value="openai-responses">Responses (/v1/responses)</option>
             </select>
-            <div class="mut" style="margin-top:4px;">Used by every model unless overridden per model in the Models tab. Changes apply immediately.</div>
+            <div class="mut" style="margin-top:4px;">Used for every DC AI model. Changes apply immediately.</div>
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
@@ -1796,27 +1796,11 @@ function renderCatalog() {
       effortBadges(m) +
       (pending ? '<span class="badge b-warn">Pending</span>' : '') + testBadge +
       '<span class="spacer"></span>' +
-      '<select class="cat-api" data-m="' + esc(m.id) + '" aria-label="Endpoint for ' + esc(m.name || m.id) + '" title="Endpoint" style="width:auto;min-width:0;padding:2px 6px;font-size:var(--text-2xs);">' +
-        '<option value=""' + (!m.api ? ' selected' : '') + '>Default (' + (p.api === 'openai-responses' ? 'Responses' : 'Chat') + ')</option>' +
-        '<option value="openai-compatible"' + (m.api === 'openai-compatible' ? ' selected' : '') + '>Chat</option>' +
-        '<option value="openai-responses"' + (m.api === 'openai-responses' ? ' selected' : '') + '>Responses</option>' +
-      '</select>' +
       '<button type="button" class="ghost-btn sm cat-test" data-m="' + esc(m.id) + '">Test</button>' +
     '</div>';
   }).join('') + '</div>';
   host.querySelectorAll('.cat-en').forEach((el) => { el.onchange = () => toggleModel(el.dataset.m, el.checked, el); });
   host.querySelectorAll('.cat-test').forEach((b) => { b.onclick = () => runProbe(b.dataset.m, b); });
-  host.querySelectorAll('.cat-api').forEach((el) => { el.onchange = () => setModelAPI(el.dataset.m, el.value, el); });
-}
-
-async function setModelAPI(mid, api, el) {
-  const m = provider()?.models.find((x) => x.id === mid);
-  if (!m) return;
-  const prev = m.api || '';
-  m.api = api;
-  el.disabled = true;
-  try { await saveConfig(); toast((m.name || m.id) + ' → ' + (api ? (api === 'openai-responses' ? 'Responses' : 'Chat Completions') : 'default endpoint')); }
-  catch (e) { m.api = prev; toast(e.message, 'err'); renderCatalog(); }
 }
 
 async function setProviderAPI(api) {
@@ -1824,7 +1808,7 @@ async function setProviderAPI(api) {
   if (!p || p.api === api) return;
   const prev = p.api;
   p.api = api;
-  try { await saveConfig(); toast('Default endpoint: ' + (api === 'openai-responses' ? 'Responses' : 'Chat Completions')); }
+  try { await saveConfig(); toast('Endpoint: ' + (api === 'openai-responses' ? 'Responses' : 'Chat Completions')); }
   catch (e) { p.api = prev; $('#acct-api').value = prev || 'openai-compatible'; toast(e.message, 'err'); }
 }
 

@@ -862,11 +862,10 @@ func TestResponsesEndpointSelection(t *testing.T) {
 	}
 	cfg := store.Get()
 	luna := dcaiModel("gpt-6-luna")
-	chatOnly := dcaiModel("deepseek-v4.1-flash")
-	chatOnly.API = config.APIChat
+	ds := dcaiModel("deepseek-v4.1-flash")
 	cfg.Server.AllowInsecureLAN = true
 	cfg.Providers = []config.ProviderConfig{{ID: "dc-ai", Name: "DC AI", Enabled: true, API: config.APIResponses, BaseURL: mock.URL + "/v1",
-		AuthType: "bearer", APIKey: config.NewSecret("sk-resp-1234"), Models: []config.ModelConfig{luna, chatOnly}}}
+		AuthType: "bearer", APIKey: config.NewSecret("sk-resp-1234"), Models: []config.ModelConfig{luna, ds}}}
 	if err := store.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -885,16 +884,6 @@ func TestResponsesEndpointSelection(t *testing.T) {
 		t.Fatalf("provider default responses: endpoint=%s body=%s req=%v", res.Header.Get("X-DCAI-Endpoint"), body, lastBody)
 	}
 
-	res, err = http.Post(ts.URL+"/v1beta/models/deepseek-v4.1-flash:generateContent", "application/json", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ = io.ReadAll(res.Body)
-	res.Body.Close()
-	if res.Header.Get("X-DCAI-Endpoint") != "chat" || !strings.Contains(string(body), "via chat") {
-		t.Fatalf("per-model chat override: endpoint=%s body=%s", res.Header.Get("X-DCAI-Endpoint"), body)
-	}
-
 	pr, err := http.Post(ts.URL+"/api/v1/providers/test", "application/json", strings.NewReader(`{"modelId":"gpt-6-luna"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -907,5 +896,21 @@ func TestResponsesEndpointSelection(t *testing.T) {
 	}
 	if paths[len(paths)-1] != "/v1/responses" {
 		t.Fatalf("unexpected upstream paths %v", paths)
+	}
+
+	// Switching the provider endpoint routes every model through chat completions.
+	cfg = store.Get()
+	cfg.Providers[0].API = config.APIChat
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	res, err = http.Post(ts.URL+"/v1beta/models/deepseek-v4.1-flash:generateContent", "application/json", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.Header.Get("X-DCAI-Endpoint") != "chat" || !strings.Contains(string(body), "via chat") {
+		t.Fatalf("chat endpoint: endpoint=%s body=%s", res.Header.Get("X-DCAI-Endpoint"), body)
 	}
 }

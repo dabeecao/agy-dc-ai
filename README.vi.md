@@ -21,7 +21,7 @@ Dùng các model của **[DC AI](https://dc-ai.dabeecao.org)** (`https://dc-ai.d
   | Mistral reasoning | `reasoning_effort` |
   | DeepSeek, GPT, Gemini, Grok, GLM, khác | `thinking: {type: "enabled"/"disabled"}` + `reasoning_effort` |
   Mức effort được kẹp theo thang model hỗ trợ; chỉ gửi "tắt" cho model thật sự tắt được thinking.
-- **Chọn Chat Completions hoặc Responses:** đặt endpoint mặc định (`/v1/chat/completions` hoặc `/v1/responses`) ở **Studio → Account**, ghi đè theo từng model ở tab Models (hoặc `agy-dc-ai models endpoint …`).
+- **Chọn Chat Completions hoặc Responses:** chọn endpoint (`/v1/chat/completions` hoặc `/v1/responses`) ở **Studio → Account** (hoặc `agy-dc-ai models endpoint …`).
 - **Đủ mọi mức suy luận trong picker:** hiển thị toàn bộ thang mức của từng model theo dc-ai-copilot, gồm `None` cho model tắt được thinking và `Max` (vd. DeepSeek: None · Low · High · Max); mức mặc định của model được chọn sẵn.
 - **Dịch chuẩn Antigravity:** Gemini wire ⇄ OpenAI Chat Completions / Responses, có streaming, tool call, ảnh, `reasoning_content` hiển thị như thought và được replay ở lượt tool call, thống kê cache.
 - **Định tuyến thông minh:** model chỉ-text (vd. DeepSeek) có thể tự chuyển request có ảnh sang model vision; tác vụ nền (tạo tiêu đề, `/compact`) đi qua model nhanh ở effort thấp; fallback tự động khi 429/5xx kèm circuit breaker.
@@ -49,8 +49,7 @@ agy-dc-ai models list
 agy-dc-ai models refresh        # cập nhật khi DC AI thêm model mới
 agy-dc-ai models disable gemini-3.6-flash
 agy-dc-ai usage                 # hạn mức, số dư, chi phí các chu kỳ gần đây
-agy-dc-ai models endpoint responses                 # endpoint mặc định → /v1/responses
-agy-dc-ai models endpoint chat deepseek-v4.1-flash  # ghi đè cho một model
+agy-dc-ai models endpoint responses   # dùng /v1/responses (hoặc: chat)
 agy-dc-ai test --model claude-sonnet-4-6
 agy-dc-ai doctor
 ```
