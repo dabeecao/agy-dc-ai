@@ -135,7 +135,6 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 		"endpoint":    antigravity.EndpointBase(cfg),
 		"configPath":  s.store.Path(),
 		"inFlight":    s.guard.InFlight(),
-		"health":      s.guard.Snapshot(providerIDs),
 		"models":      models,
 		"routing":     cfg.Routing,
 		"guardrails":  cfg.Guardrails,
@@ -805,10 +804,5 @@ func (s *Server) handleReloadConfig(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleResetMetrics(w http.ResponseWriter, _ *http.Request) {
 	s.telemetry.Reset()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleResetBreaker(w http.ResponseWriter, _ *http.Request) {
-	s.guard.ResetAll()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

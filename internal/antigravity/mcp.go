@@ -77,7 +77,7 @@ func RunMCPServer(gatewayBaseURL string) error {
 				"tools": []map[string]any{
 					{
 						"name":        "dcai_status",
-						"description": "Get live gateway status, DC AI models, and circuit breaker health of agy-dc-ai.",
+						"description": "Get live gateway status, in-flight requests, uptime, and DC AI models of agy-dc-ai.",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{
@@ -92,7 +92,7 @@ func RunMCPServer(gatewayBaseURL string) error {
 					},
 					{
 						"name":        "dcai_routes",
-						"description": "Inspect tier mapping (flash/pro), background guard, multimodal auto-routing, and fallback order.",
+						"description": "Inspect tier mapping (flash/pro), background guard, and multimodal auto-routing.",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 				},
@@ -159,7 +159,6 @@ func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
 	case "dcai_status":
 		compact := map[string]any{
 			"gateway":  baseURL,
-			"health":   parsed["health"],
 			"inFlight": parsed["inFlight"],
 			"uptime":   parsed["uptimeSec"],
 			"models":   parsed["models"],
@@ -179,93 +178,4 @@ func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
 	default:
 		return "unknown tool: " + name, true
 	}
-}
-
-// RunSessionStartHook is a compatibility no-op kept for older installed
-// hooks.json files (plugin versions <= 1.0.0). It ALWAYS prints `{}`.
-//
-// Why: the Antigravity IDE language server (2.5.x) crashes with
-// "panic: type mismatch: cannot convert string to message" inside
-// utils.scrubMessage when a SessionStart hook returns an injectSteps payload
-// (its proto scrubber mishandles the metadata map). The plugin therefore no
-// longer registers any lifecycle hooks; status is surfaced via the Studio UI
-// and the read-only MCP tools instead. This stub makes sure a stale hooks.json
-// from an old install can never take a session down.
-func RunSessionStartHook(gatewayBaseURL string) {
-	// Drain stdin with a short bound so an unclosed pipe never hangs session start
-	drained := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(os.Stdin, 256*1024))
-		close(drained)
-	}()
-	select {
-	case <-drained:
-	case <-time.After(100 * time.Millisecond):
-	}
-	fmt.Println("{}")
-}
-
-// RunPreToolUseHook implements Antigravity's PreToolUse JSON contract to guard
-// against interactive terminal commands that hang autonomous agents (e.g., vim,
-// less, git commit without -m) and to provide safe concurrency hints.
-func RunPreToolUseHook() {
-	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 512*1024))
-	if err != nil || len(raw) == 0 {
-		fmt.Println(`{"decision":"allow"}`)
-		return
-	}
-	var payload struct {
-		ToolCall struct {
-			Name string         `json:"name"`
-			Args map[string]any `json:"args"`
-		} `json:"toolCall"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		fmt.Println(`{"decision":"allow"}`)
-		return
-	}
-
-	if payload.ToolCall.Name == "run_command" {
-		cmdLine, _ := payload.ToolCall.Args["CommandLine"].(string)
-		if reason := detectInteractiveHangRisk(cmdLine); reason != "" {
-			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
-				"decision": "ask",
-				"reason":   "[agy-dc-ai PreToolUse guard] " + reason,
-			})
-			return
-		}
-	}
-
-	fmt.Println(`{"decision":"allow"}`)
-}
-
-func detectInteractiveHangRisk(cmd string) string {
-	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" {
-		return ""
-	}
-	fields := strings.Fields(trimmed)
-	if len(fields) == 0 {
-		return ""
-	}
-	first := fields[0]
-	interactiveBins := map[string]bool{
-		"vim": true, "vi": true, "nvim": true, "nano": true,
-		"less": true, "more": true, "man": true, "top": true, "htop": true,
-	}
-	if interactiveBins[first] {
-		return fmt.Sprintf("Command %q opens an interactive full-screen TUI that will hang stdin; use a non-interactive alternative.", first)
-	}
-	if first == "git" && len(fields) >= 2 && fields[1] == "commit" {
-		hasMsg := strings.Contains(trimmed, " -m ") || strings.Contains(trimmed, " -m\"") ||
-			strings.Contains(trimmed, " --message") || strings.Contains(trimmed, " --no-edit") ||
-			strings.Contains(trimmed, " -F ") || strings.Contains(trimmed, " -am ")
-		if !hasMsg {
-			return "`git commit` without `-m`/`--no-edit` opens an interactive editor and hangs; pass `-m \"...\"`."
-		}
-	}
-	if first == "git" && len(fields) >= 2 && fields[1] == "rebase" && (strings.Contains(trimmed, " -i") || strings.Contains(trimmed, " --interactive")) {
-		return "Interactive `git rebase -i` requires a TTY editor and will hang."
-	}
-	return ""
 }

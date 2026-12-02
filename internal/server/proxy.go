@@ -78,14 +78,14 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 
 	cfg := s.store.Get()
 	sig := protocol.ExtractRequestSignals(&gReq)
-	plan, err := router.Resolve(cfg, requestedModel, sig, s.guard)
+	target, err := router.Resolve(cfg, requestedModel, sig)
 	if err != nil {
 		writeGeminiError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	// Apply explicit @effort from model picker unless background-guard already lowered it
-	if explicitEffort != "" && plan.Primary.EffortOverride == "" {
-		plan.Primary.EffortOverride = explicitEffort
+	if explicitEffort != "" && target.EffortOverride == "" {
+		target.EffortOverride = explicitEffort
 	}
 
 	isStream := action == "streamGenerateContent"
@@ -97,100 +97,47 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	targets := append([]router.ResolvedTarget{plan.Primary}, plan.Fallbacks...)
 	reqID := newRequestID()
 	start := time.Now()
-
-	var lastErr error
-	var lastStatus int
-
-	for attemptIdx, target := range targets {
-		fallbackUsed := attemptIdx > 0
-		var statusCode int
-		var ttftMs int64
-		var usage protocol.UsageSnapshot
-		var callErr error
-		statusCode, ttftMs, usage, callErr = s.executeOpenAITarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
-		latencyMs := time.Since(start).Milliseconds()
-
-		if callErr == nil {
-			s.guard.RecordSuccess(target.Provider.ID)
-			effort := resolveLoggedEffort(&gReq, target)
-			s.telemetry.Record(telemetry.RequestEvent{
-				ID:                reqID,
-				Timestamp:         time.Now().UTC(),
-				RequestedModel:    requestedModel,
-				ProviderID:        target.Provider.ID,
-				ModelID:           target.Model.ID,
-				ModelRef:          target.Ref,
-				RouteReason:       target.Reason,
-				Effort:            effort,
-				Stream:            isStream,
-				FallbackUsed:      fallbackUsed,
-				StatusCode:        statusCode,
-				LatencyMs:         latencyMs,
-				TTFTMs:            ttftMs,
-				InputTokens:       usage.InputTokens,
-				OutputTokens:      usage.OutputTokens,
-				CacheReadTokens:   usage.CacheReadTokens,
-				CacheCreateTokens: usage.CacheCreationToken,
-				ContextWindow:     target.Model.ContextWindow,
-			})
-			return
-		}
-
-		// Redact any secrets before recording error
-		safeErr := redactProviderSecrets(callErr.Error(), target.Provider)
-		lastErr = errors.New(safeErr)
-		lastStatus = statusCode
-
-		if r.Context().Err() == nil && (statusCode == 0 || statusCode >= 500 || statusCode == http.StatusTooManyRequests ||
-			(errors.Is(callErr, errStreamCommitted) && !errors.Is(callErr, context.Canceled))) {
-			s.guard.RecordFailure(target.Provider.ID, sanitizeTelemetryError(statusCode, safeErr))
-		} else {
-			// Neutral terminal outcomes (non-retryable 4xx, client cancellation):
-			// neither a provider failure nor a success. Still release any
-			// half-open probe slot so the provider is not excluded forever.
-			s.guard.RecordNeutral(target.Provider.ID)
-		}
-
-		recordedStatus := statusCode
-		if recordedStatus == 0 {
-			recordedStatus = http.StatusBadGateway
-		}
-		s.telemetry.Record(telemetry.RequestEvent{
-			ID:             reqID,
-			Timestamp:      time.Now().UTC(),
-			RequestedModel: requestedModel,
-			ProviderID:     target.Provider.ID,
-			ModelID:        target.Model.ID,
-			ModelRef:       target.Ref,
-			RouteReason:    target.Reason,
-			Stream:         isStream,
-			FallbackUsed:   fallbackUsed,
-			StatusCode:     recordedStatus,
-			LatencyMs:      latencyMs,
-			Error:          sanitizeTelemetryError(recordedStatus, safeErr),
-		})
-
-		// If headers were already committed to the client stream, we cannot retry/fallback.
-		if errors.Is(callErr, errStreamCommitted) {
-			return
-		}
-		// Only fallback on transient/upstream failures, not client 400 validation errors
-		if statusCode >= 400 && statusCode < 500 && statusCode != http.StatusTooManyRequests && statusCode != http.StatusRequestTimeout {
-			break
-		}
+	statusCode, ttftMs, usage, callErr := s.executeOpenAITarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
+	ev := telemetry.RequestEvent{
+		ID:             reqID,
+		Timestamp:      time.Now().UTC(),
+		RequestedModel: requestedModel,
+		ProviderID:     target.Provider.ID,
+		ModelID:        target.Model.ID,
+		ModelRef:       target.Ref,
+		RouteReason:    target.Reason,
+		Stream:         isStream,
+		StatusCode:     statusCode,
+		LatencyMs:      time.Since(start).Milliseconds(),
+	}
+	if callErr == nil {
+		ev.Effort = resolveLoggedEffort(&gReq, target)
+		ev.TTFTMs = ttftMs
+		ev.InputTokens = usage.InputTokens
+		ev.OutputTokens = usage.OutputTokens + usage.ThoughtTokens
+		ev.CacheReadTokens = usage.CacheReadTokens
+		ev.ContextWindow = target.Model.ContextWindow
+		s.telemetry.Record(ev)
+		return
 	}
 
-	if lastStatus < 400 {
-		lastStatus = http.StatusBadGateway
+	safeErr := redactProviderSecrets(callErr.Error(), target.Provider)
+	if ev.StatusCode == 0 {
+		ev.StatusCode = http.StatusBadGateway
 	}
-	msg := "all upstream targets failed"
-	if lastErr != nil {
-		msg = lastErr.Error()
+	ev.Error = sanitizeTelemetryError(ev.StatusCode, safeErr)
+	s.telemetry.Record(ev)
+	// Headers were already sent mid-stream; nothing more can be written.
+	if errors.Is(callErr, errStreamCommitted) {
+		return
 	}
-	writeGeminiError(w, lastStatus, msg)
+	status := statusCode
+	if status < 400 {
+		status = http.StatusBadGateway
+	}
+	writeGeminiError(w, status, safeErr)
 }
 
 var errStreamCommitted = errors.New("stream already committed to client")

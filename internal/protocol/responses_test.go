@@ -56,7 +56,7 @@ func TestStreamResponsesToGemini(t *testing.T) {
 		`data: {"type":"response.reasoning_text.delta","delta":"hmm"}`,
 		`data: {"type":"response.output_text.delta","delta":"Hello"}`,
 		`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"ping","arguments":"{\"message\":\"ok\"}"}}`,
-		`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"function_call","call_id":"call_1","name":"ping","arguments":"{}"}],"usage":{"input_tokens":20,"output_tokens":7,"input_tokens_details":{"cached_tokens":5}}}}`,
+		`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"function_call","call_id":"call_1","name":"ping","arguments":"{}"}],"usage":{"input_tokens":20,"output_tokens":7,"input_tokens_details":{"cached_tokens":5},"output_tokens_details":{"reasoning_tokens":3}}}}`,
 		`data: [DONE]`,
 	}, "\n\n")
 	var chunks []*GeminiResponse
@@ -85,8 +85,11 @@ func TestStreamResponsesToGemini(t *testing.T) {
 		t.Fatalf("thought=%q text=%q calls=%d", thought, text, calls)
 	}
 	last := chunks[len(chunks)-1]
-	if last.Candidates[0].FinishReason != "STOP" || usage.InputTokens != 15 || usage.CacheReadTokens != 5 || usage.OutputTokens != 7 {
+	if last.Candidates[0].FinishReason != "STOP" || usage.InputTokens != 15 || usage.CacheReadTokens != 5 || usage.OutputTokens != 4 || usage.ThoughtTokens != 3 {
 		t.Fatalf("finish/usage: %+v %+v", last.Candidates[0], usage)
+	}
+	if um := last.UsageMetadata; um.CandidatesTokenCount != 4 || um.ThoughtsTokenCount != 3 || um.TotalTokenCount != 27 {
+		t.Fatalf("reasoning tokens must not be double counted: %+v", um)
 	}
 
 	_, err = StreamResponsesToGemini(strings.NewReader(`data: {"type":"response.failed","response":{"error":{"message":"boom"}}}`), "x", func(*GeminiResponse) error { return nil })

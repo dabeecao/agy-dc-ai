@@ -12,25 +12,21 @@ type ResolvedTarget struct {
 	Provider       config.ProviderConfig
 	Model          config.ModelConfig
 	Ref            string // "provider/model"
-	Reason         string // "direct", "tier:flash", "background-guard", "multimodal-reroute", "default", "fallback"
+	Reason         string // "direct", "tier:flash", "background-guard", "multimodal-reroute", "default"
 	EffortOverride string
 }
 
-type Plan struct {
-	Primary   ResolvedTarget
-	Fallbacks []ResolvedTarget
-}
-
-// Resolve computes the primary target and ordered fallback chain for an incoming
-// Gemini request based on requested model ID, tier map, background guard,
-// multimodal requirements, and live circuit-breaker health.
-func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSignals, guard *Guard) (Plan, error) {
+// Resolve picks the single DC AI model that serves a Gemini request, based on
+// the requested model ID, tier map, background guard and multimodal needs.
+// There is deliberately no cross-model fallback: the user always gets the
+// model they chose (transient errors are retried on the same model).
+func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSignals) (ResolvedTarget, error) {
 	reqClean := cleanRequestedModel(requestedModel, cfg.Antigravity.ModelPrefix)
 
 	// Build catalog index
 	catalog := buildCatalog(cfg)
 	if len(catalog) == 0 {
-		return Plan{}, fmt.Errorf("no enabled providers or models configured")
+		return ResolvedTarget{}, fmt.Errorf("no enabled providers or models configured")
 	}
 
 	var primary *ResolvedTarget
@@ -131,7 +127,7 @@ func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSigna
 	}
 
 	if primary == nil {
-		return Plan{}, fmt.Errorf("could not resolve target model for %q", requestedModel)
+		return ResolvedTarget{}, fmt.Errorf("could not resolve target model for %q", requestedModel)
 	}
 
 	// 5. Multimodal auto-routing: if request has image/video and primary lacks it,
@@ -147,72 +143,7 @@ func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSigna
 		}
 	}
 
-	// 6. Build fallback list
-	var fallbacks []ResolvedTarget
-	if cfg.Routing.FallbackEnabled {
-		seen := map[string]bool{primary.Ref: true}
-		for _, ref := range cfg.Routing.FallbackOrder {
-			if target, ok := lookupTarget(catalog, ref); ok && !seen[target.Ref] {
-				if sig.HasVideo && !target.Model.SupportsMedia("video") {
-					continue
-				}
-				if sig.HasImage && !target.Model.SupportsMedia("image") {
-					continue
-				}
-				seen[target.Ref] = true
-				target.Reason = "fallback"
-				fallbacks = append(fallbacks, target)
-			}
-		}
-		// Add any remaining enabled models not already in fallback order
-		for _, p := range cfg.Providers {
-			if !p.Enabled {
-				continue
-			}
-			for _, m := range p.Models {
-				if !m.Enabled {
-					continue
-				}
-				ref := p.ID + "/" + m.ID
-				if seen[ref] {
-					continue
-				}
-				if sig.HasVideo && !m.SupportsMedia("video") {
-					continue
-				}
-				if sig.HasImage && !m.SupportsMedia("image") {
-					continue
-				}
-				seen[ref] = true
-				fallbacks = append(fallbacks, ResolvedTarget{
-					Provider: p,
-					Model:    m,
-					Ref:      ref,
-					Reason:   "fallback",
-				})
-			}
-		}
-	}
-
-	// If primary provider's circuit breaker is currently open and a healthy fallback exists,
-	// promote the first healthy fallback immediately to avoid wasting latency.
-	if guard != nil && !guard.AllowProvider(primary.Provider.ID) && len(fallbacks) > 0 {
-		for i, fb := range fallbacks {
-			if guard.AllowProvider(fb.Provider.ID) {
-				oldPrimary := *primary
-				fb.Reason = "breaker-failover"
-				primary = &fb
-				fallbacks = append(fallbacks[:i], fallbacks[i+1:]...)
-				fallbacks = append(fallbacks, oldPrimary)
-				break
-			}
-		}
-	}
-
-	return Plan{
-		Primary:   *primary,
-		Fallbacks: fallbacks,
-	}, nil
+	return *primary, nil
 }
 
 func buildCatalog(cfg config.Config) map[string]ResolvedTarget {

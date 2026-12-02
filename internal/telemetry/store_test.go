@@ -51,8 +51,8 @@ func TestTelemetryAggregationAndPersistence(t *testing.T) {
 	if sum2.ByModel[0].AvgLatencyMs == 0 || sum2.ByModel[1].AvgLatencyMs == 0 {
 		t.Fatalf("persisted latency averages were lost after reload: %+v", sum2.ByModel)
 	}
-	if sum2.Savings.TotalEquivUSD <= 0 || sum2.LatestContext == nil || sum2.LatestContext.PromptTokens != 500 {
-		t.Fatalf("expected savings and latestContext snapshot: savings=%+v ctx=%+v", sum2.Savings, sum2.LatestContext)
+	if sum2.LatestContext == nil || sum2.LatestContext.PromptTokens != 500 {
+		t.Fatalf("expected latestContext snapshot: ctx=%+v", sum2.LatestContext)
 	}
 }
 
@@ -99,92 +99,20 @@ func TestTelemetryResetPreventsStaleFlush(t *testing.T) {
 	}
 }
 
-func TestTelemetryByProviderAndByAccountWithLegacyBackfill(t *testing.T) {
+func TestTelemetryByProvider(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
-
-	store.Record(RequestEvent{
-		ID:              "r1",
-		ProviderID:      "chatgpt-sub",
-		AccountID:       "acct-a",
-		ModelID:         "gpt-6-luna",
-		ModelRef:        "chatgpt-sub/gpt-6-luna",
-		StatusCode:      200,
-		LatencyMs:       500,
-		TTFTMs:          120,
-		InputTokens:     1000,
-		OutputTokens:    400,
-		CacheReadTokens: 3000,
-	})
-	store.Record(RequestEvent{
-		ID:           "r2",
-		ProviderID:   "chatgpt-sub",
-		AccountID:    "acct-b",
-		ModelID:      "gpt-5.6-terra",
-		ModelRef:     "chatgpt-sub/gpt-5.6-terra",
-		StatusCode:   429,
-		LatencyMs:    200,
-		Error:        "rate limited",
-		InputTokens:  100,
-		OutputTokens: 0,
-	})
-	store.Record(RequestEvent{
-		ID:           "r3",
-		ProviderID:   "minimax",
-		ModelID:      "MiniMax-M3.1-Flash",
-		ModelRef:     "minimax/MiniMax-M3.1-Flash",
-		StatusCode:   200,
-		LatencyMs:    300,
-		InputTokens:  250,
-		OutputTokens: 150,
-	})
+	store.Record(RequestEvent{ID: "r1", ProviderID: "dc-ai", ModelID: "gpt-6-luna", ModelRef: "dc-ai/gpt-6-luna", StatusCode: 200, LatencyMs: 500, InputTokens: 1000, OutputTokens: 400, CacheReadTokens: 3000})
+	store.Record(RequestEvent{ID: "r2", ProviderID: "dc-ai", ModelID: "claude-opus-5-5", ModelRef: "dc-ai/claude-opus-5-5", StatusCode: 429, LatencyMs: 200, Error: "rate limited", InputTokens: 100})
+	store.Record(RequestEvent{ID: "r3", ProviderID: "other", ModelID: "m", ModelRef: "other/m", StatusCode: 200, LatencyMs: 300, InputTokens: 250, OutputTokens: 150})
 	store.Flush()
 
-	reloaded := NewStore(dir)
-	sum := reloaded.Summary(10)
+	sum := NewStore(dir).Summary(10)
 	if len(sum.ByProvider) != 2 {
 		t.Fatalf("expected 2 providers, got %+v", sum.ByProvider)
 	}
-	if sum.ByProvider[0].ProviderID != "chatgpt-sub" || sum.ByProvider[0].Requests != 2 || sum.ByProvider[0].Errors != 1 || sum.ByProvider[0].ModelCount != 2 {
-		t.Fatalf("unexpected chatgpt-sub provider stats: %+v", sum.ByProvider[0])
-	}
-	if len(sum.ByAccount) != 2 {
-		t.Fatalf("expected 2 accounts, got %+v", sum.ByAccount)
-	}
-	acctMap := map[string]AccountStats{}
-	for _, a := range sum.ByAccount {
-		acctMap[a.AccountID] = a
-	}
-	if acctMap["acct-a"].Requests != 1 || acctMap["acct-a"].CacheReadTokens != 3000 || acctMap["acct-a"].CacheHitRatePct < 74.9 {
-		t.Fatalf("unexpected acct-a stats: %+v", acctMap["acct-a"])
-	}
-	if acctMap["acct-b"].Errors != 1 {
-		t.Fatalf("unexpected acct-b stats: %+v", acctMap["acct-b"])
-	}
-
-	// Simulate legacy metrics.json without byAccount field → must backfill from recent
-	legacyDir := t.TempDir()
-	legacy := NewStore(legacyDir)
-	legacy.Record(RequestEvent{
-		ID:           "leg1",
-		ProviderID:   "chatgpt-sub",
-		AccountID:    "acct-legacy",
-		ModelID:      "gpt-6-luna",
-		ModelRef:     "chatgpt-sub/gpt-6-luna",
-		StatusCode:   200,
-		LatencyMs:    400,
-		InputTokens:  500,
-		OutputTokens: 200,
-	})
-	legacy.mu.Lock()
-	legacy.state.ByAccount = nil
-	legacy.dirty = true
-	legacy.mu.Unlock()
-	legacy.Flush()
-
-	upgraded := NewStore(legacyDir)
-	sumLegacy := upgraded.Summary(10)
-	if len(sumLegacy.ByAccount) != 1 || sumLegacy.ByAccount[0].AccountID != "acct-legacy" || sumLegacy.ByAccount[0].InputTokens != 500 {
-		t.Fatalf("expected legacy recent backfill for byAccount, got %+v", sumLegacy.ByAccount)
+	p := sum.ByProvider[0]
+	if p.ProviderID != "dc-ai" || p.Requests != 2 || p.Errors != 1 || p.ModelCount != 2 || p.CacheReadTokens != 3000 {
+		t.Fatalf("unexpected dc-ai provider stats: %+v", p)
 	}
 }

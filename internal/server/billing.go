@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strings"
 	"sync"
@@ -38,25 +40,30 @@ func (s *Server) handleDCAIBilling(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "hasKey": false, "error": "no DC AI API key configured"})
 		return
 	}
-	cacheKey := prov.BaseURL + "|" + prov.APIKey.Masked()
+	// Hash the full key: masked keys can collide (same first/last 4 chars).
+	sum := sha256.Sum256([]byte(prov.BaseURL + "|" + prov.APIKey.Expose()))
+	cacheKey := hex.EncodeToString(sum[:])
 
 	s.billing.mu.Lock()
-	defer s.billing.mu.Unlock()
 	if !force && s.billing.key == cacheKey && time.Since(s.billing.fetched) < billingTTL {
-		writeBilling(w, s.billing.info, s.billing.err, true)
+		info, errMsg := s.billing.info, s.billing.err
+		s.billing.mu.Unlock()
+		writeBilling(w, info, errMsg, true)
 		return
 	}
+	s.billing.mu.Unlock()
+
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	info, err := dcai.FetchBilling(ctx, s.noRedirectClient(), prov.BaseURL, prov.APIKey.Expose())
-	s.billing.key = cacheKey
-	s.billing.fetched = time.Now()
-	s.billing.info = info
-	s.billing.err = ""
+	errMsg := ""
 	if err != nil {
-		s.billing.err = redactProviderSecrets(err.Error(), *prov)
+		errMsg = redactProviderSecrets(err.Error(), *prov)
 	}
-	writeBilling(w, s.billing.info, s.billing.err, false)
+	s.billing.mu.Lock()
+	s.billing.key, s.billing.fetched, s.billing.info, s.billing.err = cacheKey, time.Now(), info, errMsg
+	s.billing.mu.Unlock()
+	writeBilling(w, info, errMsg, false)
 }
 
 func writeBilling(w http.ResponseWriter, info *dcai.BillingInfo, errMsg string, cached bool) {

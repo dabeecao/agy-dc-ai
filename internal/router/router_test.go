@@ -2,7 +2,6 @@ package router
 
 import (
 	"testing"
-	"time"
 
 	"agy-dc-ai/internal/config"
 	"agy-dc-ai/internal/protocol"
@@ -48,122 +47,92 @@ func testConfig() config.Config {
 
 func TestTierAndMultimodalAndBackgroundRouting(t *testing.T) {
 	cfg := testConfig()
-	guard := NewGuard(cfg.Guardrails)
 
 	// 1. Flash tier -> MiniMax
-	plan, err := Resolve(cfg, "flash", protocol.RequestSignals{}, guard)
+	target, err := Resolve(cfg, "flash", protocol.RequestSignals{})
 	if err != nil {
 		t.Fatalf("resolve flash: %v", err)
 	}
-	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" {
-		t.Fatalf("expected minimax for flash, got %s", plan.Primary.Ref)
+	if target.Ref != "minimax/MiniMax-M3.1-Flash" {
+		t.Fatalf("expected minimax for flash, got %s", target.Ref)
 	}
 
 	// 2. Pro tier -> Qwen
-	plan, err = Resolve(cfg, "pro", protocol.RequestSignals{}, guard)
+	target, err = Resolve(cfg, "pro", protocol.RequestSignals{})
 	if err != nil {
 		t.Fatalf("resolve pro: %v", err)
 	}
-	if plan.Primary.Ref != "qwen/qwen4-max" {
-		t.Fatalf("expected qwen for pro, got %s", plan.Primary.Ref)
+	if target.Ref != "qwen/qwen4-max" {
+		t.Fatalf("expected qwen for pro, got %s", target.Ref)
 	}
 
 	// 3. Request targeting MiniMax with image -> auto-reroutes to Qwen
-	plan, err = Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{HasImage: true}, guard)
+	target, err = Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{HasImage: true})
 	if err != nil {
 		t.Fatalf("resolve multimodal: %v", err)
 	}
-	if plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.Reason != "multimodal-reroute" {
-		t.Fatalf("expected multimodal reroute to qwen, got %s (%s)", plan.Primary.Ref, plan.Primary.Reason)
+	if target.Ref != "qwen/qwen4-max" || target.Reason != "multimodal-reroute" {
+		t.Fatalf("expected multimodal reroute to qwen, got %s (%s)", target.Ref, target.Reason)
 	}
 
 	// 4. Background title generation targeting Pro -> guarded to MiniMax minimal effort
-	plan, err = Resolve(cfg, "qwen4-max", protocol.RequestSignals{
+	target, err = Resolve(cfg, "qwen4-max", protocol.RequestSignals{
 		SystemPreview: "Generate a short title for this conversation",
-	}, guard)
+	})
 	if err != nil {
 		t.Fatalf("resolve background: %v", err)
 	}
-	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.Reason != "background-guard" || plan.Primary.EffortOverride != "minimal" {
-		t.Fatalf("expected background guard -> minimax minimal, got %+v", plan.Primary)
+	if target.Ref != "minimax/MiniMax-M3.1-Flash" || target.Reason != "background-guard" || target.EffortOverride != "minimal" {
+		t.Fatalf("expected background guard -> minimax minimal, got %+v", target)
 	}
 
 	// 4b. A normal interactive turn on the user's chosen model must NOT be
 	// rerouted by the background guard (keeps model choice + prompt cache).
-	plan, err = Resolve(cfg, "qwen4-max", protocol.RequestSignals{
+	target, err = Resolve(cfg, "qwen4-max", protocol.RequestSignals{
 		SystemPreview:   "You are a helpful coding assistant.",
 		LastUserPreview: "Please refactor this function and add tests.",
 		HasTools:        true,
-	}, guard)
+	})
 	if err != nil {
 		t.Fatalf("resolve interactive: %v", err)
 	}
-	if plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.Reason != "direct" {
-		t.Fatalf("expected direct qwen route for interactive turn, got %s (%s)", plan.Primary.Ref, plan.Primary.Reason)
-	}
-
-	// 5. Circuit breaker open on minimax -> immediate failover to qwen
-	for i := 0; i < cfg.Guardrails.BreakerFailureLimit; i++ {
-		guard.RecordFailure("minimax", "503 upstream")
-	}
-	plan, err = Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{}, guard)
-	if err != nil {
-		t.Fatalf("resolve failover: %v", err)
-	}
-	if plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.Reason != "breaker-failover" {
-		t.Fatalf("expected breaker failover to qwen, got %s (%s)", plan.Primary.Ref, plan.Primary.Reason)
+	if target.Ref != "qwen/qwen4-max" || target.Reason != "direct" {
+		t.Fatalf("expected direct qwen route for interactive turn, got %s (%s)", target.Ref, target.Reason)
 	}
 }
 
-func TestTierStrictMatchAndHalfOpenSingleProbe(t *testing.T) {
+func TestTierStrictMatch(t *testing.T) {
 	cfg := testConfig()
-	guard := NewGuard(cfg.Guardrails)
 
 	// Substring false-positive regression: "prometheus" must NOT match "pro" tier
-	plan, err := Resolve(cfg, "prometheus", protocol.RequestSignals{}, guard)
+	target, err := Resolve(cfg, "prometheus", protocol.RequestSignals{})
 	if err != nil {
 		t.Fatalf("resolve prometheus: %v", err)
 	}
-	if plan.Primary.Reason != "default" {
-		t.Fatalf("expected prometheus to fall back to default route, got reason=%s", plan.Primary.Reason)
-	}
-
-	// Half-open single-probe gate: after cooldown expires, only 1 concurrent probe is allowed
-	b := guard.getOrCreate("minimax")
-	b.consecutiveFailures = cfg.Guardrails.BreakerFailureLimit
-	b.openUntil = time.Now().Add(-time.Millisecond)
-	if !guard.AllowProvider("minimax") {
-		t.Fatalf("expected first half-open probe to be allowed")
-	}
-	if guard.AllowProvider("minimax") {
-		t.Fatalf("expected second concurrent half-open probe to be blocked until first completes")
-	}
-	guard.RecordSuccess("minimax")
-	if !guard.AllowProvider("minimax") {
-		t.Fatalf("expected provider allowed again after RecordSuccess")
+	if target.Reason != "default" {
+		t.Fatalf("expected prometheus to fall back to default route, got reason=%s", target.Reason)
 	}
 }
 
 func TestResolveOrchestratorPlaceholder(t *testing.T) {
 	cfg := testConfig()
-	guard := NewGuard(cfg.Guardrails)
 
 	cfg.Antigravity.UnlockOrchestrator = true
-	plan, err := Resolve(cfg, "gemini-pro-orchestrator", protocol.RequestSignals{}, guard)
+	target, err := Resolve(cfg, "gemini-pro-orchestrator", protocol.RequestSignals{})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if plan.Primary.Reason != "orchestrator-placeholder" {
-		t.Fatalf("expected orchestrator-placeholder route, got %q (%s)", plan.Primary.Reason, plan.Primary.Ref)
+	if target.Reason != "orchestrator-placeholder" {
+		t.Fatalf("expected orchestrator-placeholder route, got %q (%s)", target.Reason, target.Ref)
 	}
-	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" {
-		t.Fatalf("expected first orchestrator-role DCAI model, got %s", plan.Primary.Ref)
+	if target.Ref != "minimax/MiniMax-M3.1-Flash" {
+		t.Fatalf("expected first orchestrator-role DCAI model, got %s", target.Ref)
 	}
 
 	// Disabled: the placeholder name must not take the placeholder route.
 	cfg.Antigravity.UnlockOrchestrator = false
-	plan, err = Resolve(cfg, "gemini-pro-orchestrator", protocol.RequestSignals{}, guard)
-	if err == nil && plan.Primary.Reason == "orchestrator-placeholder" {
+	target, err = Resolve(cfg, "gemini-pro-orchestrator", protocol.RequestSignals{})
+	if err == nil && target.Reason == "orchestrator-placeholder" {
 		t.Fatalf("placeholder route active while unlock disabled")
 	}
 }

@@ -97,21 +97,6 @@ func TestApplyAndRemoveSyncPreservesUserSettings(t *testing.T) {
 	}
 }
 
-func TestInteractiveHangRiskDetector(t *testing.T) {
-	if r := detectInteractiveHangRisk("vim main.go"); r == "" {
-		t.Fatalf("expected vim to be flagged")
-	}
-	if r := detectInteractiveHangRisk("git commit"); r == "" {
-		t.Fatalf("expected bare git commit to be flagged")
-	}
-	if r := detectInteractiveHangRisk(`git commit -m "fix bug"`); r != "" {
-		t.Fatalf("expected git commit -m to be allowed, got: %s", r)
-	}
-	if r := detectInteractiveHangRisk("go test ./..."); r != "" {
-		t.Fatalf("expected go test to be allowed, got: %s", r)
-	}
-}
-
 func TestCrossPlatformServiceTemplates(t *testing.T) {
 	plist := buildLaunchAgentPlist(`/Users/dev/My & Apps/agy-dc-ai`, `/Users/dev/Library/Logs/agy-dc-ai.log`)
 	if !strings.Contains(plist, `My &amp; Apps`) || !strings.Contains(plist, `<key>StandardOutPath</key>`) {

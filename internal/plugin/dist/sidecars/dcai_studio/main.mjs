@@ -1464,7 +1464,6 @@ const HTML = `<!DOCTYPE html>
       <div class="meta-line">
         <span>Gateway <code id="meta-endpoint">127.0.0.1:24190</code> · <strong id="meta-inflight">0</strong> active · up <strong id="meta-uptime">0s</strong></span>
         <div style="display:flex;align-items:center;gap:6px;">
-          <button type="button" class="ghost-btn sm" id="btn-reset-breakers">Reset breakers</button>
           <button type="button" class="ghost-btn sm" id="btn-reset-metrics">Clear metrics</button>
         </div>
       </div>
@@ -1550,12 +1549,6 @@ const HTML = `<!DOCTYPE html>
         <div class="grid-1" style="margin-top:8px;">
           <div class="field"><label for="rt-mm-model">Vision target model</label><select id="rt-mm-model" class="cfg"></select></div>
         </div>
-        <div class="divider"></div>
-        <div class="toggle-row">
-          <div class="toggle-label">Automatic fallback on 429 / 5xx</div>
-          <label class="switch"><input type="checkbox" id="rt-fallback-enabled" class="cfg" aria-label="Automatic fallback" /><span class="switch-track" aria-hidden="true"></span></label>
-        </div>
-        <div class="field"><label for="rt-fallback-order">Fallback order (one <code>dc-ai/model</code> per line)</label><textarea id="rt-fallback-order" class="cfg" rows="3"></textarea></div>
       </div>
 
       <div class="card">
@@ -1563,8 +1556,6 @@ const HTML = `<!DOCTYPE html>
         <div class="grid-2">
           <div class="field"><label for="gd-rpm">Max requests / min</label><input type="number" id="gd-rpm" class="cfg" min="0" max="10000" /></div>
           <div class="field"><label for="gd-concurrent">Max concurrent requests</label><input type="number" id="gd-concurrent" class="cfg" min="1" max="128" /></div>
-          <div class="field"><label for="gd-breaker-limit">Breaker failure limit</label><input type="number" id="gd-breaker-limit" class="cfg" min="1" max="50" /></div>
-          <div class="field"><label for="gd-breaker-cooldown">Cooldown (seconds)</label><input type="number" id="gd-breaker-cooldown" class="cfg" min="5" max="600" /></div>
           <div class="field"><label for="gd-retries">Retries (0–5)</label><input type="number" id="gd-retries" class="cfg" min="0" max="5" /></div>
           <div class="field"><label for="srv-port">Listen port (restart required)</label><input type="number" id="srv-port" class="cfg" min="1024" max="65535" /></div>
         </div>
@@ -1601,6 +1592,7 @@ const state = {
   tab: 'models', overview: null, config: null, offline: false, offlineError: '',
   dirty: false, busy: false, modelSearch: '', chartRange: 'hourly', modelTest: {},
   feedQF: '', feedSearch: '', restartHint: false, lastFormSig: '',
+  acctApiDirty: false,
   billing: null, billingErr: '', billingHasKey: true, billingLoading: false, billingAt: 0,
 };
 
@@ -1805,10 +1797,10 @@ function renderCatalog() {
 
 async function setProviderAPI(api) {
   const p = provider();
-  if (!p || p.api === api) return;
+  if (!p || p.api === api) { state.acctApiDirty = false; return; }
   const prev = p.api;
   p.api = api;
-  try { await saveConfig(); toast('Endpoint: ' + (api === 'openai-responses' ? 'Responses' : 'Chat Completions')); }
+  try { await saveConfig(); state.acctApiDirty = false; toast('Endpoint: ' + (api === 'openai-responses' ? 'Responses' : 'Chat Completions')); }
   catch (e) { p.api = prev; $('#acct-api').value = prev || 'openai-compatible'; toast(e.message, 'err'); }
 }
 
@@ -1846,7 +1838,7 @@ function renderAccount(background) {
   const urlEl = $('#acct-url');
   if (!background || document.activeElement !== urlEl) urlEl.value = p?.baseUrl || DEFAULT_BASE;
   $('#acct-key').placeholder = p?.apiKey ? ('Saved: ' + p.apiKey + ' (leave blank to keep)') : 'sk-…';
-  if (document.activeElement !== $('#acct-api')) $('#acct-api').value = p?.api === 'openai-responses' ? 'openai-responses' : 'openai-compatible';
+  if (!state.acctApiDirty && document.activeElement !== $('#acct-api')) $('#acct-api').value = p?.api === 'openai-responses' ? 'openai-responses' : 'openai-compatible';
   const hdr = $('#acct-headers');
   if (document.activeElement !== hdr && !background) {
     hdr.value = Object.entries(p?.customHeaders || {}).map(([k, v]) => k + ': ' + v).join('\\n');
@@ -1883,6 +1875,7 @@ async function connectAccount() {
   const r = await api('/api/dcai/refresh', 'POST', Object.assign(body, { enableNew: $('#acct-enable-new').checked, sync: true }));
   if (!r.ok) throw new Error(r.error || 'Refresh failed');
   $('#acct-key').value = '';
+  state.acctApiDirty = false;
   $('#acct-result').textContent = 'Loaded ' + r.models + ' DC AI models.' + (r.syncError ? ' Sync error: ' + r.syncError : '');
   if (settingsChanged(r)) state.restartHint = true;
   toast('DC AI connected: ' + r.models + ' models');
@@ -1998,7 +1991,7 @@ function renderActivity() {
   $('#feed-list').innerHTML = list.map((r) => {
     const t = new Date(r.timestamp).toLocaleTimeString([], { hour12: false });
     const sc = r.statusCode < 300 ? 'b-ok' : r.statusCode < 500 ? 'b-warn' : 'b-err';
-    const rc = r.routeReason === 'multimodal-reroute' ? 'b-primary' : r.routeReason === 'background-guard' ? 'b-warn' : r.fallbackUsed ? 'b-err' : 'b-gray';
+    const rc = r.routeReason === 'multimodal-reroute' ? 'b-primary' : r.routeReason === 'background-guard' ? 'b-warn' : 'b-gray';
     return '<div class="list-row" style="flex-direction:column;align-items:stretch;gap:4px;">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">' +
         '<div style="min-width:0;"><code>' + esc(r.requestedModel) + '</code> › <strong>' + esc(r.modelId || r.modelRef) + '</strong></div>' +
@@ -2040,13 +2033,9 @@ function renderSettings() {
   $('#rt-bg-guard').checked = !!r.backgroundGuard;
   $('#rt-bg-effort').value = r.backgroundEffort || 'minimal';
   $('#rt-mm-route').checked = !!r.multimodalAutoRoute;
-  $('#rt-fallback-enabled').checked = !!r.fallbackEnabled;
-  $('#rt-fallback-order').value = (r.fallbackOrder || []).join('\\n');
   const g = c.guardrails || {};
   $('#gd-rpm').value = g.maxRequestsPerMinute ?? '';
   $('#gd-concurrent').value = g.maxConcurrent ?? '';
-  $('#gd-breaker-limit').value = g.breakerFailureLimit ?? '';
-  $('#gd-breaker-cooldown').value = g.breakerCooldownSec ?? '';
   $('#gd-retries').value = g.maxRetries ?? '';
   $('#srv-port').value = c.server?.port ?? '';
   const a = c.antigravity || {};
@@ -2066,12 +2055,10 @@ function collectSettings() {
     backgroundEffort: $('#rt-bg-effort').value,
     multimodalAutoRoute: $('#rt-mm-route').checked,
     multimodalModel: $('#rt-mm-model').value,
-    fallbackEnabled: $('#rt-fallback-enabled').checked,
-    fallbackOrder: $('#rt-fallback-order').value.split('\\n').map((s) => s.trim()).filter(Boolean),
   });
   c.guardrails = Object.assign({}, c.guardrails, {
     maxRequestsPerMinute: num('#gd-rpm'), maxConcurrent: num('#gd-concurrent'),
-    breakerFailureLimit: num('#gd-breaker-limit'), breakerCooldownSec: num('#gd-breaker-cooldown'), maxRetries: num('#gd-retries'),
+    maxRetries: num('#gd-retries'),
   });
   c.server = Object.assign({}, c.server, { port: num('#srv-port') || c.server.port });
   c.antigravity = Object.assign({}, c.antigravity, {
@@ -2216,7 +2203,10 @@ function init() {
   $('#btn-acct-tools').onclick = withBusy($('#btn-acct-tools'), 'Testing…', () => testAccount('/api/test-tools', 'Tool calling'));
   $('#btn-acct-disable').onclick = withBusy($('#btn-acct-disable'), 'Saving…', disableAccount);
   $('#acct-headers').oninput = () => setDirty(true);
-  $('#acct-api').onchange = () => { if (provider()?.apiKey) withBusy(null, '', () => setProviderAPI($('#acct-api').value))(); };
+  $('#acct-api').onchange = () => {
+    state.acctApiDirty = true;
+    if (provider()?.apiKey) withBusy(null, '', () => setProviderAPI($('#acct-api').value))();
+  };
   $$('#panel-settings .cfg').forEach((el) => { el.addEventListener('change', () => setDirty(true)); el.addEventListener('input', () => setDirty(true)); });
   const doSave = withBusy($('#btn-save'), 'Saving…', async () => { collectSettings(); await saveConfig(); toast('Saved & applied'); });
   $('#btn-save').onclick = doSave;
@@ -2224,7 +2214,6 @@ function init() {
   $('#btn-agy-apply').onclick = withBusy($('#btn-agy-apply'), 'Applying…', async () => { if (state.dirty) { collectSettings(); await saveConfig(); } await applySync('apply'); });
   $('#btn-agy-remove').onclick = withBusy($('#btn-agy-remove'), 'Removing…', () => applySync('remove'));
   $('#btn-reset-metrics').onclick = withBusy($('#btn-reset-metrics'), 'Clearing…', async () => { await api('/api/metrics/reset', 'POST', {}); await loadAll(false); });
-  $('#btn-reset-breakers').onclick = withBusy($('#btn-reset-breakers'), 'Resetting…', async () => { await api('/api/breaker/reset', 'POST', {}); toast('Breakers reset'); });
   $$('#chart-range .seg-btn').forEach((b) => { b.onclick = () => { state.chartRange = b.dataset.range; $$('#chart-range .seg-btn').forEach((x) => x.classList.toggle('active', x === b)); renderUsage(); }; });
   $$('#feed-qf .seg-btn').forEach((b) => { b.onclick = () => { state.feedQF = b.dataset.q; $$('#feed-qf .seg-btn').forEach((x) => x.classList.toggle('active', x === b)); renderActivity(); }; });
   $('#feed-search').oninput = (e) => { state.feedSearch = e.target.value; renderActivity(); };
@@ -2254,6 +2243,5 @@ app.api('/api/dcai/billing', () => proxyGateway('/api/v1/dcai/billing', {}, 1500
 app.api('/api/dcai/billing', () => proxyGateway('/api/v1/dcai/billing?force=1', { method: 'POST', body: '{}' }, 15000), 'POST');
 app.api('/api/antigravity/sync', post('/api/v1/antigravity/sync'), 'POST');
 app.api('/api/metrics/reset', post('/api/v1/metrics/reset'), 'POST');
-app.api('/api/breaker/reset', post('/api/v1/breaker/reset'), 'POST');
 
 app.run();

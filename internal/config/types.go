@@ -37,7 +37,6 @@ type ServerConfig struct {
 	ReadTimeoutSec   int    `json:"readTimeoutSec"`
 	WriteTimeoutSec  int    `json:"writeTimeoutSec"`
 	UpstreamTimeout  int    `json:"upstreamTimeoutSec"`
-	LogPrompts       bool   `json:"logPrompts"` // Always false by default for privacy
 }
 
 type ProviderConfig struct {
@@ -163,30 +162,24 @@ type RoutingConfig struct {
 	BackgroundEffort    string            `json:"backgroundEffort"`    // e.g., "minimal"
 	MultimodalAutoRoute bool              `json:"multimodalAutoRoute"` // Auto-route image/video requests to multimodal model
 	MultimodalModel     string            `json:"multimodalModel"`     // e.g., "qwen/qwen4-max"
-	FallbackEnabled     bool              `json:"fallbackEnabled"`
-	FallbackOrder       []string          `json:"fallbackOrder"` // Ordered list of "provider/model"
 }
 
 type GuardrailConfig struct {
 	MaxRequestsPerMinute int `json:"maxRequestsPerMinute"` // Anti-runaway-loop protection per minute
 	MaxConcurrent        int `json:"maxConcurrent"`        // Concurrent upstream requests cap
-	BreakerFailureLimit  int `json:"breakerFailureLimit"`  // Consecutive 5xx/network failures before tripping breaker
-	BreakerCooldownSec   int `json:"breakerCooldownSec"`   // Cooldown duration before half-open probe
 	MaxRetries           int `json:"maxRetries"`           // Transient retry count (5xx/429)
 }
 
 type AntigravityConfig struct {
-	SettingsPath      string `json:"settingsPath"`              // Default: ~/.gemini/antigravity-cli/settings.json
-	IDESettingsPath   string `json:"ideSettingsPath,omitempty"` // Antigravity IDE user settings.json (auto-detected when empty)
-	ExposeTierAliases bool   `json:"exposeTierAliases"`         // Also register dcai-fast / dcai-pro smart aliases
-	ModelPrefix       string `json:"modelPrefix"`               // Prefix in Antigravity model picker, e.g., "dcai/"
+	SettingsPath    string `json:"settingsPath"`              // Default: ~/.gemini/antigravity-cli/settings.json
+	IDESettingsPath string `json:"ideSettingsPath,omitempty"` // Antigravity IDE user settings.json (auto-detected when empty)
+	ModelPrefix     string `json:"modelPrefix"`               // Prefix in Antigravity model picker, e.g., "dcai/"
 	// UnlockOrchestrator injects Antigravity's tier-gated "Orchestrator" mode
 	// selector (gemini-pro-orchestrator) into the model catalog so accounts
 	// whose catalog lacks it (e.g., free tiers) can use Orchestrator/Executor
 	// with DCAI models. Opt-in; off by default. When on, DCAI models also lead
 	// the orchestrator/executor role lists so they become the silent defaults.
-	UnlockOrchestrator bool     `json:"unlockOrchestrator"`
-	SyncedModels       []string `json:"syncedModels,omitempty"`
+	UnlockOrchestrator bool `json:"unlockOrchestrator"`
 }
 
 func DefaultConfig() Config {
@@ -199,7 +192,6 @@ func DefaultConfig() Config {
 			ReadTimeoutSec:   60,
 			WriteTimeoutSec:  600,
 			UpstreamTimeout:  300,
-			LogPrompts:       false,
 		},
 		Providers: []ProviderConfig{DefaultDCAIProvider()},
 		Routing: RoutingConfig{
@@ -211,19 +203,14 @@ func DefaultConfig() Config {
 			BackgroundGuard:     true,
 			BackgroundEffort:    "minimal",
 			MultimodalAutoRoute: true,
-			FallbackEnabled:     true,
-			FallbackOrder:       []string{},
 		},
 		Guardrails: GuardrailConfig{
 			MaxRequestsPerMinute: 120,
 			MaxConcurrent:        12,
-			BreakerFailureLimit:  5,
-			BreakerCooldownSec:   30,
 			MaxRetries:           1,
 		},
 		Antigravity: AntigravityConfig{
-			ExposeTierAliases: false,
-			ModelPrefix:       "",
+			ModelPrefix: "",
 		},
 	}
 }
@@ -242,8 +229,8 @@ func DefaultDCAIProvider() ProviderConfig {
 	}
 }
 
-// AutoConfigureSmartRouting picks sensible tier, background, multimodal, and
-// fallback routes based on the available enabled models.
+// AutoConfigureSmartRouting picks sensible tier, background, and multimodal
+// routes based on the available enabled models.
 func AutoConfigureSmartRouting(cfg *Config) {
 	var fastRef, proRef, multiRef string
 	var allRefs []string
@@ -320,8 +307,5 @@ func AutoConfigureSmartRouting(cfg *Config) {
 	}
 	if cfg.Routing.MultimodalModel == "" {
 		cfg.Routing.MultimodalModel = multiRef
-	}
-	if len(cfg.Routing.FallbackOrder) == 0 {
-		cfg.Routing.FallbackOrder = allRefs
 	}
 }

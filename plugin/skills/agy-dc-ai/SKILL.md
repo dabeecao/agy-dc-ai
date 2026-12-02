@@ -9,10 +9,10 @@ Use this skill when the user asks to add DC AI models to Antigravity, refresh th
 
 ## 1. Read-Only Observability (MCP First)
 When the `agy-dc-ai-telemetry` MCP server is enabled, prefer:
-- `dcai_status` — gateway uptime, endpoint, DC AI models, circuit-breaker health
+- `dcai_status` — gateway uptime, endpoint, in-flight requests, DC AI models
 - `dcai_stats` — request totals, cache hit rate, TTFT/latency, per-model breakdown
 - `dcai_billing` — DC AI quota: window used/limit/remaining, daily quota, spendable balance, recent window costs
-- `dcai_routes` — tier mappings (`flash`, `flash_lite`, `pro`), background guard, multimodal route, fallback order
+- `dcai_routes` — tier mappings (`flash`, `flash_lite`, `pro`), background guard, multimodal route
 
 ## 2. Non-Interactive CLI (`--json`)
 - **Connect DC AI** (key from env, never inline): `agy-dc-ai login --api-key-env DC_AI_API_KEY --json`

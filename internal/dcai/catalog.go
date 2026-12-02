@@ -219,9 +219,6 @@ var (
 	reGPT5Mid          = regexp.MustCompile(`^gpt-5\.(?:1|2|4|5)(?:-|$)`)
 )
 
-// IsClaudeAlwaysOn reports Claude models whose adaptive thinking cannot be disabled.
-func IsClaudeAlwaysOn(id string) bool { return reClaudeAlwaysOn.MatchString(NormalizeModelID(id)) }
-
 // IsClaudeOpus45 reports Claude Opus 4.5, which also accepts output_config.effort.
 func IsClaudeOpus45(id string) bool { return reClaudeOpus45.MatchString(NormalizeModelID(id)) }
 
@@ -357,20 +354,6 @@ func FilterEfforts(values []string) []string {
 		}
 	}
 	return out
-}
-
-// CanDisableThinking reports whether the vendor documents a way to turn thinking off.
-func CanDisableThinking(id string) bool {
-	n := NormalizeModelID(id)
-	switch {
-	case ModelFamily(n) == "deepseek",
-		reClaudeManual.MatchString(n),
-		reClaudeDisablable.MatchString(n),
-		reMistralReason.MatchString(n),
-		strings.HasPrefix(n, "gemini-2.5-flash"):
-		return true
-	}
-	return false
 }
 
 var reasoningKeywords = []string{

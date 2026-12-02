@@ -359,6 +359,10 @@ func responsesUsage(resp *ResponsesObject) UsageSnapshot {
 		if resp.Usage.OutputTokensDetails != nil {
 			u.ThoughtTokens = resp.Usage.OutputTokensDetails.ReasoningTokens
 		}
+		// Responses output_tokens includes reasoning; Gemini candidates must not.
+		if u.ThoughtTokens > 0 && u.OutputTokens >= u.ThoughtTokens {
+			u.OutputTokens -= u.ThoughtTokens
+		}
 		if u.CacheReadTokens > 0 && u.InputTokens >= u.CacheReadTokens {
 			u.InputTokens -= u.CacheReadTokens
 		}

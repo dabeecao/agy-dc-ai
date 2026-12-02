@@ -246,7 +246,7 @@ func TestAdminSecurityHardeningAndTelemetryRedaction(t *testing.T) {
 	}
 
 	// 3. GET on destructive/state-changing endpoints rejected (405)
-	for _, path := range []string{"/api/v1/metrics/reset", "/api/v1/breaker/reset", "/api/v1/antigravity/sync"} {
+	for _, path := range []string{"/api/v1/metrics/reset", "/api/v1/antigravity/sync", "/api/v1/dcai/refresh"} {
 		res, err := http.Get(ts.URL + path)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)

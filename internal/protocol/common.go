@@ -283,7 +283,7 @@ func toGeminiUsage(u UsageSnapshot) *GeminiUsageMetadata {
 	return &GeminiUsageMetadata{
 		PromptTokenCount:        promptTotal,
 		CandidatesTokenCount:    u.OutputTokens,
-		TotalTokenCount:         promptTotal + u.OutputTokens,
+		TotalTokenCount:         promptTotal + u.OutputTokens + u.ThoughtTokens,
 		CachedContentTokenCount: u.CacheReadTokens,
 		ThoughtsTokenCount:      u.ThoughtTokens,
 	}

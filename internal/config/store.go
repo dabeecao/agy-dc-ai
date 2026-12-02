@@ -388,47 +388,6 @@ func applyDefaults(cfg *Config) {
 	if cfg.Guardrails.MaxConcurrent == 0 {
 		cfg.Guardrails.MaxConcurrent = def.Guardrails.MaxConcurrent
 	}
-	if cfg.Guardrails.BreakerFailureLimit == 0 {
-		cfg.Guardrails.BreakerFailureLimit = def.Guardrails.BreakerFailureLimit
-	}
-	if cfg.Guardrails.BreakerCooldownSec == 0 {
-		cfg.Guardrails.BreakerCooldownSec = def.Guardrails.BreakerCooldownSec
-	}
-	sanitizeLegacySources(cfg)
-}
-
-// sanitizeLegacySources migrates legacy provider sources and strips retired
-// model tags on load/save without ever dropping providers, models, or API keys.
-func sanitizeLegacySources(cfg *Config) {
-	const legacySource = "omp"
-	for i := range cfg.Providers {
-		p := &cfg.Providers[i]
-		if strings.EqualFold(strings.TrimSpace(p.Source), legacySource) {
-			p.Source = "manual"
-		}
-		for j := range p.Models {
-			m := &p.Models[j]
-			if len(m.Tags) == 0 {
-				continue
-			}
-			filtered := make([]string, 0, len(m.Tags))
-			changed := false
-			for _, tag := range m.Tags {
-				if strings.EqualFold(strings.TrimSpace(tag), legacySource) {
-					changed = true
-					continue
-				}
-				filtered = append(filtered, tag)
-			}
-			if changed {
-				if len(filtered) == 0 {
-					m.Tags = nil
-				} else {
-					m.Tags = filtered
-				}
-			}
-		}
-	}
 }
 
 func cloneConfig(cfg Config) Config {
@@ -449,8 +408,6 @@ func cloneConfig(cfg Config) Config {
 		out.Providers[i] = cp
 	}
 	out.Routing.TierMap = cloneMap(cfg.Routing.TierMap)
-	out.Routing.FallbackOrder = append([]string{}, cfg.Routing.FallbackOrder...)
-	out.Antigravity.SyncedModels = append([]string{}, cfg.Antigravity.SyncedModels...)
 	return out
 }
 

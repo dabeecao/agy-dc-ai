@@ -116,12 +116,6 @@ func ValidateConfig(cfg *Config) error {
 	if cfg.Guardrails.MaxConcurrent < 1 {
 		cfg.Guardrails.MaxConcurrent = 8
 	}
-	if cfg.Guardrails.BreakerFailureLimit < 1 {
-		cfg.Guardrails.BreakerFailureLimit = 5
-	}
-	if cfg.Guardrails.BreakerCooldownSec < 5 {
-		cfg.Guardrails.BreakerCooldownSec = 30
-	}
 	if cfg.Guardrails.MaxRetries < 0 || cfg.Guardrails.MaxRetries > 5 {
 		return errors.New("guardrails.maxRetries must be between 0 and 5")
 	}

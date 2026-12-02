@@ -5,8 +5,8 @@
 ### A. Gemini Wire Proxy (`/v1beta/*`, `/v1/*`, `/models/*`)
 
 1. **Ingress (`internal/server/proxy.go`)** — bounded request bodies (32 MB for images). `:countTokens` is estimated locally. A `<model>@<effort>` suffix (emitted by the Antigravity picker's thinking levels) becomes an explicit effort override.
-2. **Guardrails (`internal/router/breaker.go`)** — sliding 60 s rate limit, concurrency cap, per-provider circuit breaker with a single half-open probe.
-3. **Smart router (`internal/router/router.go`)** — background guard (title / `/compact` → fast model at `minimal`), direct lookup by `dcai/<alias>`, `provider/model`, alias or id, Orchestrator placeholder, tier aliases (`flash`, `flash_lite`, `pro`), multimodal reroute for text-only targets, ordered fallbacks.
+2. **Guardrails (`internal/router/guard.go`)** — sliding 60 s rate limit and concurrency cap.
+3. **Smart router (`internal/router/router.go`)** — background guard (title / `/compact` → fast model at `minimal`), direct lookup by `dcai/<alias>`, `provider/model`, alias or id, Orchestrator placeholder, tier aliases (`flash`, `flash_lite`, `pro`), multimodal reroute for text-only targets. A single model serves each request — no cross-model fallback; transient 429/5xx are retried on the same model (`guardrails.maxRetries`).
 4. **Translation (`internal/protocol/openai.go`)** — Gemini → DC AI `/v1/chat/completions`:
    - JSON Schema normalization (Gemini uppercase types, string-encoded integer keywords), tool-call/tool-result pairing repair after compaction (`sanitizeOpenAIMessages`), images as `image_url` data URLs.
    - Assistant thoughts are replayed as `reasoning_content` on reasoning models (DeepSeek/Kimi/GLM-style thinking models require it on tool-call turns).
@@ -66,7 +66,7 @@ Everything else — including all prompts for native Google models — is passed
 
 | Route | Purpose |
 |---|---|
-| `GET /api/v1/overview` | status, models (with efforts), health, telemetry summary, sync state |
+| `GET /api/v1/overview` | status, models (with efforts), telemetry summary, sync state |
 | `GET/PUT /api/v1/config[?sync=1]` | masked config read / validated save (+ optional sync) |
 | `POST /api/v1/config/reload` | reload the vault after CLI edits |
 | `POST /api/v1/dcai/refresh` | fetch DC AI models, merge, save, optional sync |

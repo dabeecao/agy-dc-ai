@@ -64,8 +64,6 @@ func main() {
 		err = cmdLaunchAgy(args)
 	case "mcp":
 		err = cmdMCP(args)
-	case "hook":
-		err = cmdHook(args)
 	case "version", "-v", "--version":
 		fmt.Printf("agy-dc-ai v%s\n", version)
 	case "help", "-h", "--help":
@@ -184,7 +182,7 @@ func cmdSyncAntigravity(args []string) error {
 		if serr := store.Save(cfg); serr != nil {
 			fmt.Fprintf(os.Stderr, "! Could not persist unlock-orchestrator: %v\n", serr)
 		} else {
-			pushUnlockToRunningGateway(cfg, *unlock)
+			pushConfigToRunningGateway(cfg)
 			fmt.Printf("✓ Orchestrator unlock %s (restart Antigravity to apply)\n", map[bool]string{true: "enabled", false: "disabled"}[*unlock])
 		}
 	})
@@ -235,7 +233,6 @@ func cmdStatus(args []string) error {
 		"ui":          "DC AI Studio plugin",
 		"uptimeSec":   ov["uptimeSec"],
 		"inFlight":    ov["inFlight"],
-		"health":      ov["health"],
 		"antigravity": ov["antigravity"],
 	}, "", "  ")
 	fmt.Println(string(pretty))
@@ -373,7 +370,7 @@ func cmdInstall(args []string) error {
 			if f.Name == "unlock-orchestrator" {
 				cfg.Antigravity.UnlockOrchestrator = *unlock
 				if serr := store.Save(cfg); serr == nil {
-					pushUnlockToRunningGateway(cfg, *unlock)
+					pushConfigToRunningGateway(cfg)
 					fmt.Printf("✓ Orchestrator unlock %s\n", map[bool]string{true: "enabled", false: "disabled"}[*unlock])
 				}
 			}
@@ -530,15 +527,6 @@ func cmdInstallPlugin(args []string) error {
 			return err
 		}
 	}
-	// Migration: plugin <= 1.0.0 shipped a SessionStart hooks.json whose
-	// injectSteps payload crashes the Antigravity IDE language server (2.5.x
-	// proto scrubber panic). Remove any stale copy so old installs are safe.
-	staleHooks := filepath.Join(dstDir, "hooks.json")
-	if _, err := os.Stat(staleHooks); err == nil {
-		if err := os.Remove(staleHooks); err == nil {
-			fmt.Println("✓ Removed legacy SessionStart hook (crashes Antigravity IDE LS 2.5.x); status now lives in the Studio UI + MCP tools")
-		}
-	}
 	patchInstalledPluginBinaryPaths(dstDir)
 	fmt.Printf("✓ Installed Antigravity plugin (Sidecar UI, MCP, Rules, Skill) to:\n  %s\n", dstDir)
 	return nil
@@ -590,9 +578,6 @@ func patchInstalledPluginBinaryPaths(dstDir string) {
 			}
 		}
 	}
-
-	// hooks.json is intentionally no longer shipped (IDE LS 2.5.x panics on
-	// SessionStart injectSteps payloads). Nothing to patch here.
 }
 
 func copyDir(src, dst string) error {
@@ -650,63 +635,4 @@ func cmdMCP(args []string) error {
 		return err
 	}
 	return antigravity.RunMCPServer(antigravity.EndpointBase(store.Get()))
-}
-
-func cmdHook(args []string) error {
-	if len(args) == 0 {
-		fmt.Println("{}")
-		return nil
-	}
-	switch args[0] {
-	case "session-start":
-		store, err := config.NewStore("")
-		if err != nil {
-			fmt.Println("{}")
-			return nil
-		}
-		antigravity.RunSessionStartHook(antigravity.EndpointBase(store.Get()))
-	case "pre-tool-use":
-		antigravity.RunPreToolUseHook()
-	default:
-		fmt.Println("{}")
-	}
-	return nil
-}
-
-// pushUnlockToRunningGateway applies the unlock flag to a running gateway so it
-// takes effect without a service restart (CLI and gateway are separate processes
-// sharing the vault). It round-trips the gateway's own config (masked secrets are
-// preserved by UpdateFromAPI) with only the flag flipped. Best-effort: an offline
-// gateway picks the saved flag up on its next start.
-func pushUnlockToRunningGateway(cfg config.Config, unlock bool) {
-	base := antigravity.EndpointBase(cfg)
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(base + "/api/v1/config")
-	if err != nil {
-		return
-	}
-	var wrap struct {
-		Config config.Config `json:"config"`
-	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&wrap)
-	resp.Body.Close()
-	if err != nil {
-		return
-	}
-	wrap.Config.Antigravity.UnlockOrchestrator = unlock
-	body, err := json.Marshal(wrap.Config)
-	if err != nil {
-		return
-	}
-	req, err := http.NewRequest(http.MethodPost, base+"/api/v1/config", strings.NewReader(string(body)))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	r2, err := client.Do(req)
-	if err != nil {
-		return
-	}
-	defer r2.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(r2.Body, 1<<20))
 }
