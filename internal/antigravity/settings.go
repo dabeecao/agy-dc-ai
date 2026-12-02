@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"agy-dc-ai/internal/config"
 )
@@ -213,7 +214,7 @@ func applyCLISettingsWithChange(cfg config.Config) (bool, error) {
 		doc := map[string]any{}
 		var origRaw []byte
 		fileExisted := false
-		if raw, rerr := os.ReadFile(path); rerr == nil {
+		if raw, rerr := readFileWithRetry(path); rerr == nil {
 			origRaw = raw
 			fileExisted = true
 			if uerr := json.Unmarshal(raw, &doc); uerr != nil {
@@ -270,7 +271,7 @@ func applyCLISettingsWithChange(cfg config.Config) (bool, error) {
 		if len(desired) == 0 {
 			return changed, nil
 		}
-		raw, rerr := os.ReadFile(path)
+		raw, rerr := readFileWithRetry(path)
 		if rerr != nil {
 			if errors.Is(rerr, os.ErrNotExist) && attempt < maxAttempts-1 {
 				continue
@@ -326,7 +327,7 @@ func RemoveSync(cfg config.Config) (SyncStatus, error) {
 	ideChanged := idePath != "" && fileSnapshotChanged(ideBefore, snapshotFile(idePath))
 
 	path := ResolveSettingsPath(cfg)
-	raw, err := os.ReadFile(path)
+	raw, err := readFileWithRetry(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			st := GetSyncStatus(cfg)
@@ -388,7 +389,7 @@ func snapshotFile(path string) fileSnapshot {
 	if path == "" {
 		return fileSnapshot{known: true}
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readFileWithRetry(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fileSnapshot{exists: false, known: true}
@@ -525,13 +526,44 @@ func writeJSONAtomicIfChanged(path string, doc any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if existing, rerr := os.ReadFile(path); rerr == nil && bytes.Equal(existing, b) {
+	if existing, rerr := readFileWithRetry(path); rerr == nil && bytes.Equal(existing, b) {
 		return false, nil
 	}
 	if err := writeBytesAtomic(path, b); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func isTransientWindowsFileErr(err error) bool {
+	if runtime.GOOS != "windows" || err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "being used by another process") ||
+		strings.Contains(msg, "access is denied")
+}
+
+func readFileWithRetry(path string) ([]byte, error) {
+	const attempts = 15
+	for i := 0; ; i++ {
+		raw, err := os.ReadFile(path)
+		if err == nil || !isTransientWindowsFileErr(err) || i >= attempts-1 {
+			return raw, err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func renameWithRetry(oldPath, newPath string) error {
+	const attempts = 15
+	for i := 0; ; i++ {
+		err := os.Rename(oldPath, newPath)
+		if err == nil || !isTransientWindowsFileErr(err) || i >= attempts-1 {
+			return err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func writeBytesAtomic(path string, b []byte) error {
@@ -561,5 +593,9 @@ func writeBytesAtomic(path string, b []byte) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmpName, path)
+	if err := renameWithRetry(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }

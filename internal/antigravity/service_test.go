@@ -9,6 +9,14 @@ import (
 	"testing"
 )
 
+func setTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	return home
+}
+
 func mockServiceRunner(t *testing.T, fn func(name string, args ...string) ([]byte, error)) {
 	t.Helper()
 	orig := runServiceCmd
@@ -19,8 +27,7 @@ func mockServiceRunner(t *testing.T, fn func(name string, args ...string) ([]byt
 }
 
 func TestInstallSystemdUserSuccess(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := setTestHome(t)
 
 	var calls [][]string
 	mockServiceRunner(t, func(name string, args ...string) ([]byte, error) {
@@ -88,8 +95,7 @@ func TestInstallSystemdUserFailuresSurfaceActionableErrors(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
+			home := setTestHome(t)
 
 			sentinel := errors.New("exit status 1")
 			callCount := 0
@@ -126,8 +132,7 @@ func TestInstallSystemdUserFailuresSurfaceActionableErrors(t *testing.T) {
 }
 
 func TestInstallLaunchAgentSuccess(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := setTestHome(t)
 
 	var calls [][]string
 	mockServiceRunner(t, func(name string, args ...string) ([]byte, error) {
@@ -157,8 +162,7 @@ func TestInstallLaunchAgentSuccess(t *testing.T) {
 }
 
 func TestInstallLaunchAgentFallbackToLoad(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	_ = setTestHome(t)
 
 	var calls [][]string
 	mockServiceRunner(t, func(name string, args ...string) ([]byte, error) {
@@ -182,8 +186,7 @@ func TestInstallLaunchAgentFallbackToLoad(t *testing.T) {
 }
 
 func TestInstallLaunchAgentFailureSurfacesActionableError(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := setTestHome(t)
 
 	bootErr := errors.New("exit status 5")
 	loadErr := errors.New("exit status 1")
