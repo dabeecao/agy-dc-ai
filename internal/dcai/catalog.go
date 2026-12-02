@@ -209,7 +209,6 @@ var (
 	reClaudeAdaptive   = regexp.MustCompile(`^claude-(?:(?:opus|sonnet)-4-(?:6|7|8)|(?:opus|sonnet|fable|mythos)-5|mythos-preview)(?:-|$)`)
 	reClaudeManual     = regexp.MustCompile(`^claude-(?:opus|sonnet|haiku)-4(?:-[0-5](?:-|$)|$)`)
 	reClaudeXhigh      = regexp.MustCompile(`^claude-(?:opus-4-(?:7|8)|(?:opus|sonnet|fable|mythos)-5|mythos-preview)(?:-|$)`)
-	reClaudeAlwaysOn   = regexp.MustCompile(`^claude-(?:opus|sonnet)-5(?:-|$)`)
 	reClaudeOpus45     = regexp.MustCompile(`^claude-opus-4-5(?:-|$)`)
 	reClaudeDisablable = regexp.MustCompile(`^claude-(?:opus|sonnet)-4-6(?:-|$)|^claude-sonnet-5(?:-|$)`)
 	reMistralReason    = regexp.MustCompile(`^mistral-(?:small-(?:latest|2603)|medium-(?:latest|3-5))(?:-|$)`)

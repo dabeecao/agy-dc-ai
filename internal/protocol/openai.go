@@ -356,7 +356,7 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 }
 
 // ResolveEffort picks the effective reasoning effort for a request: explicit
-// override (model-picker "@effort" suffix or background guard), then the
+// override (model-picker "@effort" suffix), then the
 // client's Gemini thinkingLevel/thinkingBudget, then the model default. The
 // result is clamped to the model's supported ladder; "none" is returned only
 // when the model can disable thinking.

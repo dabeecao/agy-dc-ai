@@ -698,8 +698,8 @@ func defaultThinkingLevelNum(m config.ModelConfig) int {
 }
 
 func buildCatalogModelEntry(slot string, m config.ModelConfig, cfg config.Config, displayName string, effortSuffix string, thinkingLevel int) map[string]any {
-	supportsImg := m.SupportsMedia("image") || cfg.Routing.MultimodalAutoRoute
-	supportsVid := m.SupportsMedia("video") || cfg.Routing.MultimodalAutoRoute
+	supportsImg := m.SupportsMedia("image")
+	supportsVid := m.SupportsMedia("video")
 
 	mimeTypes := map[string]bool{
 		"text/plain": true,

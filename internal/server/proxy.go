@@ -62,9 +62,8 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 
 	// Fast local token estimation for :countTokens
 	if action == "countTokens" {
-		sig := protocol.ExtractRequestSignals(&gReq)
 		writeJSON(w, http.StatusOK, map[string]int{
-			"totalTokens": sig.ApproxInputTokens,
+			"totalTokens": protocol.EstimateTokens(&gReq),
 		})
 		return
 	}
@@ -77,14 +76,17 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 	defer release()
 
 	cfg := s.store.Get()
-	sig := protocol.ExtractRequestSignals(&gReq)
-	target, err := router.Resolve(cfg, requestedModel, sig)
+	target, err := router.Resolve(cfg, requestedModel)
 	if err != nil {
-		writeGeminiError(w, http.StatusServiceUnavailable, err.Error())
+		status := http.StatusServiceUnavailable
+		if errors.Is(err, router.ErrUnknownModel) {
+			status = http.StatusNotFound
+		}
+		writeGeminiError(w, status, err.Error())
 		return
 	}
-	// Apply explicit @effort from model picker unless background-guard already lowered it
-	if explicitEffort != "" && target.EffortOverride == "" {
+	// Explicit "@effort" from the Antigravity thinking-level picker.
+	if explicitEffort != "" {
 		target.EffortOverride = explicitEffort
 	}
 

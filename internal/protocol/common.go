@@ -17,7 +17,7 @@ import (
 type TranslateOptions struct {
 	Model          config.ModelConfig
 	Stream         bool
-	EffortOverride string // Non-empty overrides model/client effort (e.g., background guard -> "minimal")
+	EffortOverride string // Non-empty overrides model/client effort (Antigravity thinking-level picker "@effort")
 }
 
 // UsageSnapshot captures normalized token accounting for telemetry & Gemini usageMetadata.
@@ -31,57 +31,21 @@ type UsageSnapshot struct {
 	ResponseID         string
 }
 
-// InspectRequestSignals extracts lightweight routing signals (media presence,
-// approximate character length, background-request markers) without storing body.
-type RequestSignals struct {
-	HasImage          bool
-	HasVideo          bool
-	HasTools          bool
-	MessageCount      int
-	ApproxInputTokens int
-	SystemPreview     string
-	LastUserPreview   string
-}
-
-func ExtractRequestSignals(req *GeminiRequest) RequestSignals {
-	var sig RequestSignals
+// EstimateTokens approximates prompt tokens (~4 chars/token) for :countTokens
+// without calling DC AI.
+func EstimateTokens(req *GeminiRequest) int {
 	if req == nil {
-		return sig
+		return 0
 	}
-	sig.MessageCount = len(req.Contents)
-	for _, t := range req.Tools {
-		if len(t.FunctionDeclarations) > 0 {
-			sig.HasTools = true
-		}
-	}
-
 	totalChars := 0
 	if sys := req.EffectiveSystem(); sys != nil {
 		for _, p := range sys.Parts {
 			totalChars += len(p.Text)
-			if sig.SystemPreview == "" && p.Text != "" {
-				sig.SystemPreview = truncate(p.Text, 300)
-			}
 		}
 	}
-
 	for _, c := range req.Contents {
 		for _, p := range c.Parts {
 			totalChars += len(p.Text)
-			if p.InlineData != nil {
-				if isMimePrefix(p.InlineData.MimeType, "image/") {
-					sig.HasImage = true
-				} else if isMimePrefix(p.InlineData.MimeType, "video/") {
-					sig.HasVideo = true
-				}
-			}
-			if p.FileData != nil {
-				if isMimePrefix(p.FileData.MimeType, "image/") {
-					sig.HasImage = true
-				} else if isMimePrefix(p.FileData.MimeType, "video/") {
-					sig.HasVideo = true
-				}
-			}
 			if p.FunctionCall != nil {
 				if b, err := json.Marshal(p.FunctionCall); err == nil {
 					totalChars += len(b)
@@ -92,16 +56,12 @@ func ExtractRequestSignals(req *GeminiRequest) RequestSignals {
 					totalChars += len(b)
 				}
 			}
-			if (c.Role == "" || c.Role == "user") && p.Text != "" {
-				sig.LastUserPreview = truncate(p.Text, 300)
-			}
 		}
 	}
-
-	if totalChars > 0 {
-		sig.ApproxInputTokens = max(1, totalChars/4)
+	if totalChars == 0 {
+		return 0
 	}
-	return sig
+	return max(1, totalChars/4)
 }
 
 func truncate(s string, maxLen int) string {

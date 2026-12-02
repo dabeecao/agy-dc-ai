@@ -1,10 +1,10 @@
 package router
 
 import (
+	"errors"
 	"testing"
 
 	"agy-dc-ai/internal/config"
-	"agy-dc-ai/internal/protocol"
 )
 
 func testConfig() config.Config {
@@ -41,76 +41,30 @@ func testConfig() config.Config {
 			}},
 		},
 	}
-	config.AutoConfigureSmartRouting(&cfg)
 	return cfg
 }
 
-func TestTierAndMultimodalAndBackgroundRouting(t *testing.T) {
+func TestResolveDirectOnly(t *testing.T) {
 	cfg := testConfig()
-
-	// 1. Flash tier -> MiniMax
-	target, err := Resolve(cfg, "flash", protocol.RequestSignals{})
-	if err != nil {
-		t.Fatalf("resolve flash: %v", err)
+	for _, req := range []string{"minimax-m3.1-flash", "MiniMax-M3.1-Flash", "minimax/MiniMax-M3.1-Flash", "dcai/minimax-m3.1-flash", "models/qwen4-max"} {
+		target, err := Resolve(cfg, req)
+		if err != nil || target.Reason != "direct" {
+			t.Fatalf("Resolve(%q) = %+v, %v", req, target, err)
+		}
 	}
-	if target.Ref != "minimax/MiniMax-M3.1-Flash" {
-		t.Fatalf("expected minimax for flash, got %s", target.Ref)
+	// Unknown or tier-style names are errors, never silently rerouted.
+	for _, req := range []string{"flash", "pro", "prometheus", "gemini-3.5-flash"} {
+		if _, err := Resolve(cfg, req); !errors.Is(err, ErrUnknownModel) {
+			t.Fatalf("Resolve(%q) should be ErrUnknownModel, got %v", req, err)
+		}
 	}
-
-	// 2. Pro tier -> Qwen
-	target, err = Resolve(cfg, "pro", protocol.RequestSignals{})
-	if err != nil {
-		t.Fatalf("resolve pro: %v", err)
+	cfg.Providers[1].Models[0].Enabled = false
+	if _, err := Resolve(cfg, "qwen4-max"); !errors.Is(err, ErrUnknownModel) {
+		t.Fatalf("disabled model must not resolve, got %v", err)
 	}
-	if target.Ref != "qwen/qwen4-max" {
-		t.Fatalf("expected qwen for pro, got %s", target.Ref)
-	}
-
-	// 3. Request targeting MiniMax with image -> auto-reroutes to Qwen
-	target, err = Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{HasImage: true})
-	if err != nil {
-		t.Fatalf("resolve multimodal: %v", err)
-	}
-	if target.Ref != "qwen/qwen4-max" || target.Reason != "multimodal-reroute" {
-		t.Fatalf("expected multimodal reroute to qwen, got %s (%s)", target.Ref, target.Reason)
-	}
-
-	// 4. Background title generation targeting Pro -> guarded to MiniMax minimal effort
-	target, err = Resolve(cfg, "qwen4-max", protocol.RequestSignals{
-		SystemPreview: "Generate a short title for this conversation",
-	})
-	if err != nil {
-		t.Fatalf("resolve background: %v", err)
-	}
-	if target.Ref != "minimax/MiniMax-M3.1-Flash" || target.Reason != "background-guard" || target.EffortOverride != "minimal" {
-		t.Fatalf("expected background guard -> minimax minimal, got %+v", target)
-	}
-
-	// 4b. A normal interactive turn on the user's chosen model must NOT be
-	// rerouted by the background guard (keeps model choice + prompt cache).
-	target, err = Resolve(cfg, "qwen4-max", protocol.RequestSignals{
-		SystemPreview:   "You are a helpful coding assistant.",
-		LastUserPreview: "Please refactor this function and add tests.",
-		HasTools:        true,
-	})
-	if err != nil {
-		t.Fatalf("resolve interactive: %v", err)
-	}
-	if target.Ref != "qwen/qwen4-max" || target.Reason != "direct" {
-		t.Fatalf("expected direct qwen route for interactive turn, got %s (%s)", target.Ref, target.Reason)
-	}
-}
-
-func TestTierStrictMatch(t *testing.T) {
-	cfg := testConfig()
-
-	// Substring false-positive regression: "prometheus" must NOT match "pro" tier
-	target, err := Resolve(cfg, "prometheus", protocol.RequestSignals{})
-	if err != nil {
-		t.Fatalf("resolve prometheus: %v", err)
-	}
-	if target.Reason != "default" {
-		t.Fatalf("expected prometheus to fall back to default route, got reason=%s", target.Reason)
+	cfg.Providers[0].Enabled = false
+	if _, err := Resolve(cfg, "minimax-m3.1-flash"); !errors.Is(err, ErrNoModels) {
+		t.Fatalf("expected ErrNoModels, got %v", err)
 	}
 }
 
@@ -118,7 +72,7 @@ func TestResolveOrchestratorPlaceholder(t *testing.T) {
 	cfg := testConfig()
 
 	cfg.Antigravity.UnlockOrchestrator = true
-	target, err := Resolve(cfg, "gemini-pro-orchestrator", protocol.RequestSignals{})
+	target, err := Resolve(cfg, "gemini-pro-orchestrator")
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -131,7 +85,7 @@ func TestResolveOrchestratorPlaceholder(t *testing.T) {
 
 	// Disabled: the placeholder name must not take the placeholder route.
 	cfg.Antigravity.UnlockOrchestrator = false
-	target, err = Resolve(cfg, "gemini-pro-orchestrator", protocol.RequestSignals{})
+	target, err = Resolve(cfg, "gemini-pro-orchestrator")
 	if err == nil && target.Reason == "orchestrator-placeholder" {
 		t.Fatalf("placeholder route active while unlock disabled")
 	}

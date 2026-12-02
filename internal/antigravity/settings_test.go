@@ -58,7 +58,6 @@ func TestApplyAndRemoveSyncPreservesUserSettings(t *testing.T) {
 			}},
 		},
 	}
-	config.AutoConfigureSmartRouting(&cfg)
 
 	if err := applyCLISettings(cfg); err != nil {
 		t.Fatalf("applyCLISettings: %v", err)

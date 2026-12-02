@@ -70,24 +70,6 @@ func sampleProviders() []ProviderConfig {
 	}
 }
 
-func TestAutoConfigureSmartRouting(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.Providers = sampleProviders()
-	AutoConfigureSmartRouting(&cfg)
-	if cfg.Routing.TierMap["flash"] != "minimax/MiniMax-M3.1-Flash" {
-		t.Fatalf("expected flash tier -> minimax, got %q", cfg.Routing.TierMap["flash"])
-	}
-	if cfg.Routing.TierMap["pro"] != "qwen/qwen4-max" {
-		t.Fatalf("expected pro tier -> qwen, got %q", cfg.Routing.TierMap["pro"])
-	}
-	if cfg.Routing.MultimodalModel != "qwen/qwen4-max" {
-		t.Fatalf("expected multimodal -> qwen, got %q", cfg.Routing.MultimodalModel)
-	}
-	if cfg.Routing.BackgroundModel != "minimax/MiniMax-M3.1-Flash" {
-		t.Fatalf("expected background -> minimax, got %q", cfg.Routing.BackgroundModel)
-	}
-}
-
 func TestSecretRedactionAndVaultRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
@@ -98,7 +80,6 @@ func TestSecretRedactionAndVaultRoundTrip(t *testing.T) {
 
 	cfg := store.Get()
 	cfg.Providers = sampleProviders()
-	AutoConfigureSmartRouting(&cfg)
 	if err := store.Save(cfg); err != nil {
 		t.Fatalf("Save: %v", err)
 	}

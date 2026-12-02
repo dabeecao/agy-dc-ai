@@ -6,7 +6,7 @@
 
 1. **Ingress (`internal/server/proxy.go`)** — bounded request bodies (32 MB for images). `:countTokens` is estimated locally. A `<model>@<effort>` suffix (emitted by the Antigravity picker's thinking levels) becomes an explicit effort override.
 2. **Guardrails (`internal/router/guard.go`)** — sliding 60 s rate limit and concurrency cap.
-3. **Smart router (`internal/router/router.go`)** — background guard (title / `/compact` → fast model at `minimal`), direct lookup by `dcai/<alias>`, `provider/model`, alias or id, Orchestrator placeholder, tier aliases (`flash`, `flash_lite`, `pro`), multimodal reroute for text-only targets. A single model serves each request — no cross-model fallback; transient 429/5xx are retried on the same model (`guardrails.maxRetries`).
+3. **Router (`internal/router/router.go`)** — direct lookup by `dcai/<alias>`, `provider/model`, alias or id, plus the Orchestrator placeholder when unlocked. No implicit rerouting: an unknown or disabled model returns 404, and each request is served by exactly the model picked in Antigravity (transient 429/5xx are retried on that same model, `guardrails.maxRetries`).
 4. **Translation (`internal/protocol/openai.go`)** — Gemini → DC AI `/v1/chat/completions`:
    - JSON Schema normalization (Gemini uppercase types, string-encoded integer keywords), tool-call/tool-result pairing repair after compaction (`sanitizeOpenAIMessages`), images as `image_url` data URLs.
    - Assistant thoughts are replayed as `reasoning_content` on reasoning models (DeepSeek/Kimi/GLM-style thinking models require it on tool-call turns).
@@ -58,8 +58,8 @@ Everything else — including all prompts for native Google models — is passed
 
 ## 2. Plugin (`plugin/`)
 
-- **DC AI Studio sidecar** (`plugin/sidecars/dcai_studio/main.mjs`): Models (toggle/test, effort badges), Account (key, base URL, refresh, probes), Usage (quota & billing, local telemetry), Activity, Settings (routing, guardrails, Antigravity sync, Orchestrator unlock). Proxies to `/api/v1/*` on the gateway.
-- **MCP** (`agy-dc-ai mcp`): read-only `dcai_status`, `dcai_stats`, `dcai_billing`, `dcai_routes`.
+- **DC AI Studio sidecar** (`plugin/sidecars/dcai_studio/main.mjs`): Models (toggle/test, effort badges), Account (key, base URL, refresh, probes), Usage (quota & billing, local telemetry), Activity, Settings (guardrails, Antigravity sync, Orchestrator unlock). Proxies to `/api/v1/*` on the gateway.
+- **MCP** (`agy-dc-ai mcp`): read-only `dcai_status`, `dcai_stats`, `dcai_billing`.
 - No lifecycle hooks (Antigravity IDE LS 2.5.x panics on hook `injectSteps` payloads).
 
 ## 3. Admin API

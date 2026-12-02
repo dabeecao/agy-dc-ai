@@ -90,7 +90,6 @@ func TestEndToEndGeminiToDCAIProxyAndUI(t *testing.T) {
 			}},
 		},
 	}
-	config.AutoConfigureSmartRouting(&cfg)
 	if err := store.Save(cfg); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -100,9 +99,9 @@ func TestEndToEndGeminiToDCAIProxyAndUI(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 3. Test SSE streaming request targeting flash -> routes to MiniMax-M3.1-Flash
+	// 3. SSE streaming request to MiniMax-M3.1-Flash by alias
 	reqBody := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
-	res, err := http.Post(ts.URL+"/v1beta/models/dcai-fast:streamGenerateContent?alt=sse", "application/json", strings.NewReader(reqBody))
+	res, err := http.Post(ts.URL+"/v1beta/models/minimax-m3.1-flash:streamGenerateContent?alt=sse", "application/json", strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatalf("SSE post: %v", err)
 	}
@@ -118,7 +117,7 @@ func TestEndToEndGeminiToDCAIProxyAndUI(t *testing.T) {
 		t.Fatalf("expected DC AI thinking+reasoning_effort=high on upstream request, got thinking=%+v effort=%q", lastReq.Thinking, lastReq.ReasoningEffort)
 	}
 
-	// 4. Test multimodal unary request targeting minimax -> auto-reroutes to qwen4-max
+	// 4. Image request stays on the requested model (no implicit reroute)
 	imgReq := `{"contents":[{"role":"user","parts":[{"text":"describe"},{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}]}`
 	res2, err := http.Post(ts.URL+"/models/minimax-m3.1-flash:generateContent", "application/json", strings.NewReader(imgReq))
 	if err != nil {
@@ -127,8 +126,18 @@ func TestEndToEndGeminiToDCAIProxyAndUI(t *testing.T) {
 	var gResp protocol.GeminiResponse
 	_ = json.NewDecoder(res2.Body).Decode(&gResp)
 	res2.Body.Close()
-	if res2.Header.Get("X-DCAI-Route") != "multimodal-reroute" || res2.Header.Get("X-DCAI-Model") != "qwen4-max" {
-		t.Fatalf("expected multimodal reroute to qwen4-max, got headers route=%s model=%s", res2.Header.Get("X-DCAI-Route"), res2.Header.Get("X-DCAI-Model"))
+	if res2.Header.Get("X-DCAI-Route") != "direct" || res2.Header.Get("X-DCAI-Model") != "MiniMax-M3.1-Flash" {
+		t.Fatalf("expected direct route to MiniMax-M3.1-Flash, got headers route=%s model=%s", res2.Header.Get("X-DCAI-Route"), res2.Header.Get("X-DCAI-Model"))
+	}
+
+	// Unknown models are rejected instead of being swapped for another model.
+	res3, err := http.Post(ts.URL+"/models/flash:generateContent", "application/json", strings.NewReader(reqBody))
+	if err != nil {
+		t.Fatalf("unknown post: %v", err)
+	}
+	res3.Body.Close()
+	if res3.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown model, got %d", res3.StatusCode)
 	}
 
 	// 5. Verify Admin API never leaks raw API keys and blocks cross-origin CSRF
@@ -211,7 +220,6 @@ func TestAdminSecurityHardeningAndTelemetryRedaction(t *testing.T) {
 			Enabled: true,
 		}},
 	}}
-	config.AutoConfigureSmartRouting(&cfg)
 	if err := store.Save(cfg); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -504,9 +512,6 @@ func TestDCAIRefreshTestToolsAndClaudeReasoning(t *testing.T) {
 	}
 	if p.Models[0].ID != "claude-opus-4-6" || p.Models[0].Thinking.Format != config.ReasoningFormatClaudeAdaptive {
 		t.Fatalf("expected claude-opus-4-6 with claude_adaptive format, got %+v", p.Models[0])
-	}
-	if cfg.Routing.DefaultModel == "" {
-		t.Fatalf("expected smart routing defaults after refresh")
 	}
 
 	// 2. Tool-calling probe uses the saved key.

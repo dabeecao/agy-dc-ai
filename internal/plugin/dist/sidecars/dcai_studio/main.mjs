@@ -1510,11 +1510,10 @@ const HTML = `<!DOCTYPE html>
           <button type="button" class="seg-btn active" data-q="">All</button>
           <button type="button" class="seg-btn" data-q="err">Errors</button>
           <button type="button" class="seg-btn" data-q="cached">Cached</button>
-          <button type="button" class="seg-btn" data-q="reroute">Rerouted</button>
         </div>
         <label class="search" style="max-width:240px;">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></svg>
-          <input type="search" id="feed-search" placeholder="Filter model, route, status…" aria-label="Filter request activity" autocomplete="off" />
+          <input type="search" id="feed-search" placeholder="Filter model, status…" aria-label="Filter request activity" autocomplete="off" />
         </label>
       </div>
       <div class="card" style="padding:4px 16px;"><div class="list-rows" id="feed-list"></div></div>
@@ -1522,35 +1521,6 @@ const HTML = `<!DOCTYPE html>
 
     <!-- SETTINGS -->
     <section class="panel" id="panel-settings" role="tabpanel">
-      <div class="card">
-        <div class="ch"><span class="ch-title">Smart routing</span></div>
-        <div class="grid-2">
-          <div class="field"><label for="rt-default">Default model</label><select id="rt-default" class="cfg"></select></div>
-          <div class="field"><label for="rt-flash">Flash tier (fast)</label><select id="rt-flash" class="cfg"></select></div>
-          <div class="field"><label for="rt-flash-lite">Flash Lite tier</label><select id="rt-flash-lite" class="cfg"></select></div>
-          <div class="field"><label for="rt-pro">Pro tier (deep reasoning)</label><select id="rt-pro" class="cfg"></select></div>
-        </div>
-        <div class="divider"></div>
-        <div class="toggle-row">
-          <div><div class="toggle-label">Background request guard</div><div class="mut">Route title/summary utility calls to a fast model at low effort</div></div>
-          <label class="switch"><input type="checkbox" id="rt-bg-guard" class="cfg" aria-label="Background request guard" /><span class="switch-track" aria-hidden="true"></span></label>
-        </div>
-        <div class="grid-2" style="margin-top:8px;">
-          <div class="field"><label for="rt-bg-model">Background model</label><select id="rt-bg-model" class="cfg"></select></div>
-          <div class="field"><label for="rt-bg-effort">Background effort</label>
-            <select id="rt-bg-effort" class="cfg"><option value="minimal">minimal</option><option value="low">low</option><option value="medium">medium</option></select>
-          </div>
-        </div>
-        <div class="divider"></div>
-        <div class="toggle-row">
-          <div><div class="toggle-label">Multimodal auto-route</div><div class="mut">Send image requests for text-only models to a vision model</div></div>
-          <label class="switch"><input type="checkbox" id="rt-mm-route" class="cfg" aria-label="Multimodal auto-route" /><span class="switch-track" aria-hidden="true"></span></label>
-        </div>
-        <div class="grid-1" style="margin-top:8px;">
-          <div class="field"><label for="rt-mm-model">Vision target model</label><select id="rt-mm-model" class="cfg"></select></div>
-        </div>
-      </div>
-
       <div class="card">
         <div class="ch"><span class="ch-title">Guardrails</span></div>
         <div class="grid-2">
@@ -1984,18 +1954,16 @@ function renderActivity() {
   const list = (state.overview.summary?.recentRequests || []).filter((r) => {
     if (state.feedQF === 'err' && !(r.statusCode >= 400 || r.error)) return false;
     if (state.feedQF === 'cached' && !(r.cacheReadTokens > 0)) return false;
-    if (state.feedQF === 'reroute' && r.routeReason === 'direct') return false;
     if (!state.feedSearch) return true;
     return (r.requestedModel + ' ' + r.modelRef + ' ' + r.routeReason + ' ' + r.statusCode + ' ' + (r.error || '')).toLowerCase().includes(state.feedSearch.toLowerCase());
   });
   $('#feed-list').innerHTML = list.map((r) => {
     const t = new Date(r.timestamp).toLocaleTimeString([], { hour12: false });
     const sc = r.statusCode < 300 ? 'b-ok' : r.statusCode < 500 ? 'b-warn' : 'b-err';
-    const rc = r.routeReason === 'multimodal-reroute' ? 'b-primary' : r.routeReason === 'background-guard' ? 'b-warn' : 'b-gray';
     return '<div class="list-row" style="flex-direction:column;align-items:stretch;gap:4px;">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">' +
         '<div style="min-width:0;"><code>' + esc(r.requestedModel) + '</code> › <strong>' + esc(r.modelId || r.modelRef) + '</strong></div>' +
-        '<div style="display:flex;gap:4px;flex-wrap:wrap;"><span class="badge ' + rc + '">' + esc(r.routeReason) + '</span>' +
+        '<div style="display:flex;gap:4px;flex-wrap:wrap;">' +
           (r.effort ? '<span class="badge b-gray">' + esc(r.effort) + '</span>' : '') +
           '<span class="badge ' + sc + '">' + (Number(r.statusCode) || 0) + '</span></div>' +
       '</div>' +
@@ -2008,31 +1976,11 @@ function renderActivity() {
   }).join('') || '<div class="empty-state">No matching requests yet.</div>';
 }
 
-function modelRefs() {
-  const p = provider();
-  return (p?.models || []).filter((m) => m.enabled).map((m) => ({ ref: p.id + '/' + m.id, name: m.name || m.id }));
-}
-function fillSelect(sel, val) {
-  const opts = modelRefs();
-  sel.innerHTML = '<option value="">— auto —</option>' + opts.map((o) => '<option value="' + esc(o.ref) + '">' + esc(o.name) + '</option>').join('');
-  if (val && !opts.some((o) => o.ref === val)) sel.innerHTML += '<option value="' + esc(val) + '">' + esc(val) + ' (disabled)</option>';
-  sel.value = val || '';
-}
 function renderSettings() {
   const c = state.config;
-  const r = c.routing || {};
-  const sig = JSON.stringify([r, c.guardrails, c.antigravity, c.server?.port, modelRefs()]);
+  const sig = JSON.stringify([c.guardrails, c.antigravity, c.server?.port]);
   if (sig === state.lastFormSig) return;
   state.lastFormSig = sig;
-  fillSelect($('#rt-default'), r.defaultModel);
-  fillSelect($('#rt-flash'), (r.tierMap || {}).flash);
-  fillSelect($('#rt-flash-lite'), (r.tierMap || {}).flash_lite);
-  fillSelect($('#rt-pro'), (r.tierMap || {}).pro);
-  fillSelect($('#rt-bg-model'), r.backgroundModel);
-  fillSelect($('#rt-mm-model'), r.multimodalModel);
-  $('#rt-bg-guard').checked = !!r.backgroundGuard;
-  $('#rt-bg-effort').value = r.backgroundEffort || 'minimal';
-  $('#rt-mm-route').checked = !!r.multimodalAutoRoute;
   const g = c.guardrails || {};
   $('#gd-rpm').value = g.maxRequestsPerMinute ?? '';
   $('#gd-concurrent').value = g.maxConcurrent ?? '';
@@ -2047,15 +1995,6 @@ function renderSettings() {
 function collectSettings() {
   const c = state.config;
   const num = (sel) => { const v = parseInt($(sel).value, 10); return Number.isFinite(v) ? v : 0; };
-  c.routing = Object.assign({}, c.routing, {
-    defaultModel: $('#rt-default').value,
-    tierMap: { flash: $('#rt-flash').value, flash_lite: $('#rt-flash-lite').value, pro: $('#rt-pro').value },
-    backgroundGuard: $('#rt-bg-guard').checked,
-    backgroundModel: $('#rt-bg-model').value,
-    backgroundEffort: $('#rt-bg-effort').value,
-    multimodalAutoRoute: $('#rt-mm-route').checked,
-    multimodalModel: $('#rt-mm-model').value,
-  });
   c.guardrails = Object.assign({}, c.guardrails, {
     maxRequestsPerMinute: num('#gd-rpm'), maxConcurrent: num('#gd-concurrent'),
     maxRetries: num('#gd-retries'),

@@ -31,7 +31,7 @@ type rpcError struct {
 }
 
 // RunMCPServer implements a minimal, zero-dependency stdio MCP server exposing
-// agy-dc-ai telemetry and routing tools to Antigravity agents.
+// agy-dc-ai telemetry tools to Antigravity agents.
 func RunMCPServer(gatewayBaseURL string) error {
 	gatewayBaseURL = strings.TrimRight(gatewayBaseURL, "/")
 	client := &http.Client{Timeout: 4 * time.Second}
@@ -88,11 +88,6 @@ func RunMCPServer(gatewayBaseURL string) error {
 					{
 						"name":        "dcai_billing",
 						"description": "Get DC AI account quota and spend: current window used/limit/remaining, daily quota, spendable balance, plan, and recent window costs.",
-						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
-					},
-					{
-						"name":        "dcai_routes",
-						"description": "Inspect tier mapping (flash/pro), background guard, and multimodal auto-routing.",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 				},
@@ -167,13 +162,6 @@ func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
 		return string(b), false
 	case "dcai_stats":
 		b, _ := json.MarshalIndent(parsed["summary"], "", "  ")
-		return string(b), false
-	case "dcai_routes":
-		compact := map[string]any{
-			"routing":    parsed["routing"],
-			"guardrails": parsed["guardrails"],
-		}
-		b, _ := json.MarshalIndent(compact, "", "  ")
 		return string(b), false
 	default:
 		return "unknown tool: " + name, true

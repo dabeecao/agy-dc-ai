@@ -454,9 +454,12 @@ func cmdLaunchAgy(args []string) error {
 	}
 	finalArgs := append([]string{}, args...)
 	if !hasModelFlag {
-		defModel := store.Get().Routing.DefaultModel
-		if idx := strings.IndexByte(defModel, '/'); idx >= 0 {
-			defModel = defModel[idx+1:]
+		defModel := ""
+		for _, m := range dcaiProvider(store.Get()).Models {
+			if m.Enabled {
+				defModel = m.Alias
+				break
+			}
 		}
 		if defModel != "" {
 			finalArgs = append([]string{"--model", defModel}, finalArgs...)

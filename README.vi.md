@@ -24,9 +24,9 @@ Dùng các model của **[DC AI](https://dc-ai.dabeecao.org)** (`https://dc-ai.d
 - **Chọn Chat Completions hoặc Responses:** chọn endpoint (`/v1/chat/completions` hoặc `/v1/responses`) ở **Studio → Account** (hoặc `agy-dc-ai models endpoint …`).
 - **Đủ mọi mức suy luận trong picker:** hiển thị toàn bộ thang mức của từng model theo dc-ai-copilot, gồm `None` cho model tắt được thinking và `Max` (vd. DeepSeek: None · Low · High · Max); mức mặc định của model được chọn sẵn.
 - **Dịch chuẩn Antigravity:** Gemini wire ⇄ OpenAI Chat Completions / Responses, có streaming, tool call, ảnh, `reasoning_content` hiển thị như thought và được replay ở lượt tool call, thống kê cache.
-- **Định tuyến thông minh:** model chỉ-text (vd. DeepSeek) có thể tự chuyển request có ảnh sang model vision; tác vụ nền (tạo tiêu đề, `/compact`) đi qua model nhanh ở effort thấp. Không tự âm thầm đổi sang model khác: luôn dùng đúng model bạn chọn (lỗi tạm thời 429/5xx chỉ retry trên chính model đó).
+- **Chọn model nào chạy model đó:** không có smart routing hay fallback sang model khác; mỗi request đi đúng model bạn chọn trong Antigravity (lỗi tạm thời 429/5xx chỉ retry trên chính model đó). Chỉ model được DC AI đánh dấu hỗ trợ ảnh mới nhận ảnh.
 - **Bảng hạn mức & chi phí giống dc-ai-copilot:** chu kỳ hiện tại (đã dùng / giới hạn / còn lại, đếm ngược reset), hạn mức hôm nay và tỉ lệ dùng, số dư khả dụng, gói/giới hạn, bảng chi phí các chu kỳ gần đây — lấy từ DC AI gateway (`/v1/dashboard/billing/subscription`, `/v1/usage` và các đường dẫn dự phòng). Thiếu dữ liệu sẽ hiện "—", không bịa số 0. Có trong tab **Usage** của Studio, lệnh `agy-dc-ai usage` và MCP tool `dcai_billing`.
-- **DC AI Studio** (Models · Account · Usage · Activity · Settings) theo theme Antigravity, cùng các MCP tool chỉ-đọc (`dcai_status`, `dcai_stats`, `dcai_billing`, `dcai_routes`).
+- **DC AI Studio** (Models · Account · Usage · Activity · Settings) theo theme Antigravity, cùng các MCP tool chỉ-đọc (`dcai_status`, `dcai_stats`, `dcai_billing`).
 - **An toàn:** admin API chỉ loopback (chống DNS rebinding/CSRF), API key lưu trong vault `0600` và luôn bị che, không log prompt, có backup `.agy-dc-ai.bak` và `uninstall` sạch.
 
 ## Cài đặt (build từ source, Go 1.26+)

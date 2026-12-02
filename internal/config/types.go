@@ -24,7 +24,6 @@ type Config struct {
 	SchemaVersion int               `json:"schemaVersion"`
 	Server        ServerConfig      `json:"server"`
 	Providers     []ProviderConfig  `json:"providers"`
-	Routing       RoutingConfig     `json:"routing"`
 	Guardrails    GuardrailConfig   `json:"guardrails"`
 	Antigravity   AntigravityConfig `json:"antigravity"`
 	UpdatedAt     time.Time         `json:"updatedAt,omitempty"`
@@ -154,16 +153,6 @@ func (m ModelConfig) SupportsMedia(kind string) bool {
 	return false
 }
 
-type RoutingConfig struct {
-	DefaultModel        string            `json:"defaultModel"`        // "provider/model" or alias
-	TierMap             map[string]string `json:"tierMap"`             // flash, flash_lite, pro -> "provider/model"
-	BackgroundGuard     bool              `json:"backgroundGuard"`     // Detect title/compact/btw -> route to fast model + low effort
-	BackgroundModel     string            `json:"backgroundModel"`     // e.g., "minimax/MiniMax-M3.1-Flash"
-	BackgroundEffort    string            `json:"backgroundEffort"`    // e.g., "minimal"
-	MultimodalAutoRoute bool              `json:"multimodalAutoRoute"` // Auto-route image/video requests to multimodal model
-	MultimodalModel     string            `json:"multimodalModel"`     // e.g., "qwen/qwen4-max"
-}
-
 type GuardrailConfig struct {
 	MaxRequestsPerMinute int `json:"maxRequestsPerMinute"` // Anti-runaway-loop protection per minute
 	MaxConcurrent        int `json:"maxConcurrent"`        // Concurrent upstream requests cap
@@ -194,16 +183,6 @@ func DefaultConfig() Config {
 			UpstreamTimeout:  300,
 		},
 		Providers: []ProviderConfig{DefaultDCAIProvider()},
-		Routing: RoutingConfig{
-			TierMap: map[string]string{
-				"flash":      "",
-				"flash_lite": "",
-				"pro":        "",
-			},
-			BackgroundGuard:     true,
-			BackgroundEffort:    "minimal",
-			MultimodalAutoRoute: true,
-		},
 		Guardrails: GuardrailConfig{
 			MaxRequestsPerMinute: 120,
 			MaxConcurrent:        12,
@@ -226,86 +205,5 @@ func DefaultDCAIProvider() ProviderConfig {
 		AuthType: "bearer",
 		Source:   "dc-ai",
 		Models:   []ModelConfig{},
-	}
-}
-
-// AutoConfigureSmartRouting picks sensible tier, background, and multimodal
-// routes based on the available enabled models.
-func AutoConfigureSmartRouting(cfg *Config) {
-	var fastRef, proRef, multiRef string
-	var allRefs []string
-
-	for _, p := range cfg.Providers {
-		if !p.Enabled {
-			continue
-		}
-		for _, m := range p.Models {
-			if !m.Enabled {
-				continue
-			}
-			ref := p.ID + "/" + m.ID
-			allRefs = append(allRefs, ref)
-			lower := strings.ToLower(m.ID + " " + m.Name)
-
-			if m.SupportsMedia("image") || m.SupportsMedia("video") {
-				if multiRef == "" {
-					multiRef = ref
-				}
-			}
-			isFast := strings.Contains(lower, "flash") || strings.Contains(lower, "lite") || strings.Contains(lower, "fast") || strings.Contains(lower, "haiku")
-			isPro := !isFast && (strings.Contains(lower, "-max") || strings.Contains(lower, " max") || strings.Contains(lower, "pro") || strings.Contains(lower, "opus") || strings.Contains(lower, "sonnet"))
-			if isFast {
-				if fastRef == "" {
-					fastRef = ref
-				}
-			}
-			if isPro {
-				if proRef == "" {
-					proRef = ref
-				}
-			}
-		}
-	}
-
-	if len(allRefs) == 0 {
-		return
-	}
-	if fastRef == "" {
-		fastRef = allRefs[0]
-	}
-	if proRef == "" {
-		if len(allRefs) > 1 {
-			proRef = allRefs[1]
-		} else {
-			proRef = allRefs[0]
-		}
-	}
-	if multiRef == "" {
-		multiRef = proRef
-	}
-
-	if cfg.Routing.TierMap == nil {
-		cfg.Routing.TierMap = map[string]string{}
-	}
-	if cfg.Routing.DefaultModel == "" {
-		cfg.Routing.DefaultModel = fastRef
-	}
-	if cfg.Routing.TierMap["flash"] == "" {
-		cfg.Routing.TierMap["flash"] = fastRef
-	}
-	if cfg.Routing.TierMap["flash_lite"] == "" {
-		cfg.Routing.TierMap["flash_lite"] = fastRef
-	}
-	if cfg.Routing.TierMap["pro"] == "" {
-		cfg.Routing.TierMap["pro"] = proRef
-	}
-	if cfg.Routing.BackgroundModel == "" {
-		cfg.Routing.BackgroundModel = fastRef
-	}
-	if cfg.Routing.BackgroundEffort == "" {
-		cfg.Routing.BackgroundEffort = "minimal"
-	}
-	if cfg.Routing.MultimodalModel == "" {
-		cfg.Routing.MultimodalModel = multiRef
 	}
 }

@@ -31,7 +31,6 @@ type persistedConfig struct {
 	SchemaVersion int                 `json:"schemaVersion"`
 	Server        ServerConfig        `json:"server"`
 	Providers     []persistedProvider `json:"providers"`
-	Routing       RoutingConfig       `json:"routing"`
 	Guardrails    GuardrailConfig     `json:"guardrails"`
 	Antigravity   AntigravityConfig   `json:"antigravity"`
 	UpdatedAt     time.Time           `json:"updatedAt,omitempty"`
@@ -325,7 +324,6 @@ func toPersisted(cfg Config) persistedConfig {
 		SchemaVersion: cfg.SchemaVersion,
 		Server:        cfg.Server,
 		Providers:     providers,
-		Routing:       cfg.Routing,
 		Guardrails:    cfg.Guardrails,
 		Antigravity:   cfg.Antigravity,
 		UpdatedAt:     cfg.UpdatedAt,
@@ -352,7 +350,6 @@ func fromPersisted(pc persistedConfig) Config {
 		SchemaVersion: pc.SchemaVersion,
 		Server:        pc.Server,
 		Providers:     providers,
-		Routing:       pc.Routing,
 		Guardrails:    pc.Guardrails,
 		Antigravity:   pc.Antigravity,
 		UpdatedAt:     pc.UpdatedAt,
@@ -379,9 +376,6 @@ func applyDefaults(cfg *Config) {
 	if cfg.Server.UpstreamTimeout == 0 {
 		cfg.Server.UpstreamTimeout = def.Server.UpstreamTimeout
 	}
-	if cfg.Routing.TierMap == nil {
-		cfg.Routing.TierMap = map[string]string{}
-	}
 	if cfg.Guardrails.MaxRequestsPerMinute <= 0 {
 		cfg.Guardrails.MaxRequestsPerMinute = def.Guardrails.MaxRequestsPerMinute
 	}
@@ -407,7 +401,6 @@ func cloneConfig(cfg Config) Config {
 		}
 		out.Providers[i] = cp
 	}
-	out.Routing.TierMap = cloneMap(cfg.Routing.TierMap)
 	return out
 }
 

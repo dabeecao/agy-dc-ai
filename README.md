@@ -24,9 +24,9 @@ Use **[DC AI](https://dc-ai.dabeecao.org)** models (`https://dc-ai.dabeecao.org/
 - **Chat Completions or Responses — your choice.** Pick the DC AI endpoint (`/v1/chat/completions` or `/v1/responses`) in **Studio → Account** (or `agy-dc-ai models endpoint …`).
 - **Every thinking level in the picker.** Each model's full ladder from dc-ai-copilot is exposed, including `None` for models that can disable thinking and `Max` (e.g. DeepSeek: None · Low · High · Max). The model's default effort is pre-selected.
 - **Antigravity-native translation.** Gemini wire ⇄ OpenAI Chat Completions / Responses with streaming, tool calls, images, `reasoning_content` streamed as thoughts and replayed on tool-call turns, cache-hit telemetry.
-- **Vision awareness & smart routing.** Text-only models (e.g. DeepSeek) can auto-reroute image requests to a vision model; background utility calls (titles, `/compact`) go to a fast model at low effort. There is no silent cross-model fallback: you always get the model you picked (transient 429/5xx are retried on that same model).
+- **What you pick is what runs.** No smart routing or cross-model fallback: every request goes to exactly the model selected in Antigravity (transient 429/5xx are retried on that same model). Image input is only offered for models DC AI marks as vision-capable.
 - **Quota & billing like dc-ai-copilot.** Current window used/limit/remaining with reset countdown, daily quota and usage rate, spendable balance, plan/limits, and the recent window cost table — read from the DC AI gateway (`/v1/dashboard/billing/subscription`, `/v1/usage`, with fallbacks). Missing values show as "—", never a made-up zero. Available in the Studio **Usage** tab, `agy-dc-ai usage`, and the `dcai_billing` MCP tool.
-- **DC AI Studio** sidecar (Models · Account · Usage · Activity · Settings) themed from Antigravity's own tokens, plus read-only MCP tools (`dcai_status`, `dcai_stats`, `dcai_billing`, `dcai_routes`).
+- **DC AI Studio** sidecar (Models · Account · Usage · Activity · Settings) themed from Antigravity's own tokens, plus read-only MCP tools (`dcai_status`, `dcai_stats`, `dcai_billing`).
 - **Safe by default.** Loopback-only admin API (DNS-rebinding/CSRF guards), API key stored in a `0600` vault and masked everywhere, prompts never logged, `.agy-dc-ai.bak` backups and a clean `uninstall`.
 
 ## Install (build from source, Go 1.26+)
@@ -95,7 +95,7 @@ Opt-in: **DC AI Studio → Settings → Unlock Orchestrator mode** or `agy-dc-ai
 flowchart LR
     A["Antigravity App 2.0 / IDE / CLI"] -->|"Gemini wire"| B["agy-dc-ai (127.0.0.1:24190)"]
     A -->|"CloudCode / AICode"| C["Catalog + Orchestrator/Executor roles injection"]
-    B --> D["Guardrails + Smart router"]
+    B --> D["Guardrails + Router"]
     D --> E["Gemini → OpenAI Chat translator\n(DC AI reasoning formats)"]
     E -->|"HTTPS"| F["DC AI  dc-ai.dabeecao.org/v1"]
     C -.->|"OAuth passthrough"| G["Native Google models"]

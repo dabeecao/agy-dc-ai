@@ -91,7 +91,6 @@ func isLoopbackOrigin(origin string) bool {
 
 func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 	cfg := s.store.Get()
-	providerIDs := make([]string, 0, len(cfg.Providers))
 	type modelBadge struct {
 		Ref           string   `json:"ref"`
 		Alias         string   `json:"alias"`
@@ -109,7 +108,6 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 	}
 	models := make([]modelBadge, 0)
 	for _, p := range cfg.Providers {
-		providerIDs = append(providerIDs, p.ID)
 		for _, m := range p.Models {
 			models = append(models, modelBadge{
 				Ref:           p.ID + "/" + m.ID,
@@ -136,7 +134,6 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 		"configPath":  s.store.Path(),
 		"inFlight":    s.guard.InFlight(),
 		"models":      models,
-		"routing":     cfg.Routing,
 		"guardrails":  cfg.Guardrails,
 		"antigravity": antigravity.GetSyncStatus(cfg),
 		"summary":     s.telemetry.Summary(60),
@@ -401,7 +398,7 @@ func (s *Server) handleDCAIRefresh(w http.ResponseWriter, r *http.Request) {
 
 // ApplyRefreshedModels merges fetched models into the provider identified by
 // prov.ID (creating it if missing), enables it, persists the API key/base URL
-// from prov, and re-runs smart routing defaults.
+// from prov.
 func ApplyRefreshedModels(store *config.Store, prov config.ProviderConfig, fetched []config.ModelConfig, enableNew bool) (config.Config, error) {
 	cfg := store.Get()
 	idx := -1
@@ -436,7 +433,6 @@ func ApplyRefreshedModels(store *config.Store, prov config.ProviderConfig, fetch
 	p.Models = dcai.MergeModels(p.Models, fetched, enableNew)
 	dedupeAliases(&cfg, p.ID)
 	p.Enabled = p.AuthType == "none" || !p.APIKey.IsEmpty()
-	config.AutoConfigureSmartRouting(&cfg)
 	if err := store.Save(cfg); err != nil {
 		return config.Config{}, err
 	}

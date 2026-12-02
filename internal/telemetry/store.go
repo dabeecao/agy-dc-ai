@@ -342,9 +342,9 @@ func (s *Store) Summary(recentLimit int) Summary {
 		sum.OverallCacheHitPct = float64(sum.TotalCacheRead) * 100.0 / float64(totalPrompt)
 	}
 
-	// Latest non-background active context window meter
+	// Latest successful request drives the context window meter
 	for _, ev := range s.state.Recent {
-		if ev.StatusCode >= 400 || ev.RouteReason == "background-guard" {
+		if ev.StatusCode >= 400 {
 			continue
 		}
 		promptTok := ev.InputTokens + ev.CacheReadTokens + ev.CacheCreateTokens
