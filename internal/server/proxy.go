@@ -76,7 +76,8 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 	defer release()
 
 	cfg := s.store.Get()
-	target, err := router.Resolve(cfg, requestedModel)
+	hasImage, hasVideo := protocol.DetectMedia(&gReq)
+	target, err := router.Resolve(cfg, requestedModel, router.Media{Image: hasImage, Video: hasVideo})
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		if errors.Is(err, router.ErrUnknownModel) {

@@ -32,6 +32,7 @@ type persistedConfig struct {
 	Server        ServerConfig        `json:"server"`
 	Providers     []persistedProvider `json:"providers"`
 	Guardrails    GuardrailConfig     `json:"guardrails"`
+	Vision        *VisionConfig       `json:"vision,omitempty"` // nil (older configs) -> defaults
 	Antigravity   AntigravityConfig   `json:"antigravity"`
 	UpdatedAt     time.Time           `json:"updatedAt,omitempty"`
 }
@@ -325,6 +326,7 @@ func toPersisted(cfg Config) persistedConfig {
 		Server:        cfg.Server,
 		Providers:     providers,
 		Guardrails:    cfg.Guardrails,
+		Vision:        &cfg.Vision,
 		Antigravity:   cfg.Antigravity,
 		UpdatedAt:     cfg.UpdatedAt,
 	}
@@ -346,8 +348,13 @@ func fromPersisted(pc persistedConfig) Config {
 			Models:        append([]ModelConfig{}, p.Models...),
 		}
 	}
+	vision := DefaultConfig().Vision
+	if pc.Vision != nil {
+		vision = *pc.Vision
+	}
 	return Config{
 		SchemaVersion: pc.SchemaVersion,
+		Vision:        vision,
 		Server:        pc.Server,
 		Providers:     providers,
 		Guardrails:    pc.Guardrails,

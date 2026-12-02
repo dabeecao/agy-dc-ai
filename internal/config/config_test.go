@@ -213,3 +213,29 @@ func TestStoreLoadValidatesAndCustomHeadersMasked(t *testing.T) {
 		t.Fatalf("expected unsupported dialect to pass through for validation, got %q", got)
 	}
 }
+
+func TestVisionDefaultsAndPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"schemaVersion":1,"providers":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if !store.Get().Vision.AutoRoute {
+		t.Fatalf("configs without a vision block should default to autoRoute=true")
+	}
+	cfg := store.Get()
+	cfg.Vision.AutoRoute = false
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	reloaded, err := NewStore(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if reloaded.Get().Vision.AutoRoute {
+		t.Fatalf("autoRoute=false was not persisted")
+	}
+}

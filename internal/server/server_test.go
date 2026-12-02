@@ -117,7 +117,7 @@ func TestEndToEndGeminiToDCAIProxyAndUI(t *testing.T) {
 		t.Fatalf("expected DC AI thinking+reasoning_effort=high on upstream request, got thinking=%+v effort=%q", lastReq.Thinking, lastReq.ReasoningEffort)
 	}
 
-	// 4. Image request stays on the requested model (no implicit reroute)
+	// 4. Image sent to a text-only model goes to the vision model (vision.autoRoute)
 	imgReq := `{"contents":[{"role":"user","parts":[{"text":"describe"},{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}]}`
 	res2, err := http.Post(ts.URL+"/models/minimax-m3.1-flash:generateContent", "application/json", strings.NewReader(imgReq))
 	if err != nil {
@@ -126,8 +126,8 @@ func TestEndToEndGeminiToDCAIProxyAndUI(t *testing.T) {
 	var gResp protocol.GeminiResponse
 	_ = json.NewDecoder(res2.Body).Decode(&gResp)
 	res2.Body.Close()
-	if res2.Header.Get("X-DCAI-Route") != "direct" || res2.Header.Get("X-DCAI-Model") != "MiniMax-M3.1-Flash" {
-		t.Fatalf("expected direct route to MiniMax-M3.1-Flash, got headers route=%s model=%s", res2.Header.Get("X-DCAI-Route"), res2.Header.Get("X-DCAI-Model"))
+	if res2.Header.Get("X-DCAI-Route") != "vision-reroute" || res2.Header.Get("X-DCAI-Model") != "qwen4-max" {
+		t.Fatalf("expected vision reroute to qwen4-max, got headers route=%s model=%s", res2.Header.Get("X-DCAI-Route"), res2.Header.Get("X-DCAI-Model"))
 	}
 
 	// Unknown models are rejected instead of being swapped for another model.

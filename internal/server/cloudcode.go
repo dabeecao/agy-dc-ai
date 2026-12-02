@@ -12,6 +12,7 @@ import (
 
 	"agy-dc-ai/internal/config"
 	"agy-dc-ai/internal/protocol"
+	"agy-dc-ai/internal/router"
 )
 
 const (
@@ -698,8 +699,16 @@ func defaultThinkingLevelNum(m config.ModelConfig) int {
 }
 
 func buildCatalogModelEntry(slot string, m config.ModelConfig, cfg config.Config, displayName string, effortSuffix string, thinkingLevel int) map[string]any {
-	supportsImg := m.SupportsMedia("image")
-	supportsVid := m.SupportsMedia("video")
+	// With vision reroute on, text-only models still accept attachments in
+	// the picker; the gateway hands those requests to the vision model.
+	var visionModel config.ModelConfig
+	if cfg.Vision.AutoRoute {
+		if vt, ok := router.VisionTarget(cfg); ok {
+			visionModel = vt.Model
+		}
+	}
+	supportsImg := m.SupportsMedia("image") || visionModel.SupportsMedia("image")
+	supportsVid := m.SupportsMedia("video") || visionModel.SupportsMedia("video")
 
 	mimeTypes := map[string]bool{
 		"text/plain": true,

@@ -31,6 +31,31 @@ type UsageSnapshot struct {
 	ResponseID         string
 }
 
+// DetectMedia reports whether the request carries image or video parts.
+func DetectMedia(req *GeminiRequest) (image, video bool) {
+	if req == nil {
+		return false, false
+	}
+	check := func(mime string) {
+		if isMimePrefix(mime, "image/") {
+			image = true
+		} else if isMimePrefix(mime, "video/") {
+			video = true
+		}
+	}
+	for _, c := range req.Contents {
+		for _, p := range c.Parts {
+			if p.InlineData != nil {
+				check(p.InlineData.MimeType)
+			}
+			if p.FileData != nil {
+				check(p.FileData.MimeType)
+			}
+		}
+	}
+	return image, video
+}
+
 // EstimateTokens approximates prompt tokens (~4 chars/token) for :countTokens
 // without calling DC AI.
 func EstimateTokens(req *GeminiRequest) int {

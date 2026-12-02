@@ -25,6 +25,7 @@ type Config struct {
 	Server        ServerConfig      `json:"server"`
 	Providers     []ProviderConfig  `json:"providers"`
 	Guardrails    GuardrailConfig   `json:"guardrails"`
+	Vision        VisionConfig      `json:"vision"`
 	Antigravity   AntigravityConfig `json:"antigravity"`
 	UpdatedAt     time.Time         `json:"updatedAt,omitempty"`
 }
@@ -153,6 +154,13 @@ func (m ModelConfig) SupportsMedia(kind string) bool {
 	return false
 }
 
+// VisionConfig sends image/video requests aimed at a text-only model (e.g.
+// DeepSeek) to a vision-capable model instead of dropping the media.
+type VisionConfig struct {
+	AutoRoute bool   `json:"autoRoute"`
+	Model     string `json:"model"` // "provider/model", alias or id; empty = first enabled vision model
+}
+
 type GuardrailConfig struct {
 	MaxRequestsPerMinute int `json:"maxRequestsPerMinute"` // Anti-runaway-loop protection per minute
 	MaxConcurrent        int `json:"maxConcurrent"`        // Concurrent upstream requests cap
@@ -188,6 +196,7 @@ func DefaultConfig() Config {
 			MaxConcurrent:        12,
 			MaxRetries:           1,
 		},
+		Vision: VisionConfig{AutoRoute: true},
 		Antigravity: AntigravityConfig{
 			ModelPrefix: "",
 		},

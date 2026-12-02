@@ -12,7 +12,7 @@ type ResolvedTarget struct {
 	Provider       config.ProviderConfig
 	Model          config.ModelConfig
 	Ref            string // "provider/model"
-	Reason         string // "direct" or "orchestrator-placeholder"
+	Reason         string // "direct", "orchestrator-placeholder" or "vision-reroute"
 	EffortOverride string
 }
 
@@ -23,10 +23,17 @@ var (
 	ErrUnknownModel = errors.New("model is not an enabled DC AI model")
 )
 
+// Media describes non-text input in a request.
+type Media struct {
+	Image bool
+	Video bool
+}
+
 // Resolve maps the model Antigravity asked for to exactly that DC AI model.
-// There is no implicit rerouting: an unknown or disabled model is an error,
-// never silently replaced by another model.
-func Resolve(cfg config.Config, requestedModel string) (ResolvedTarget, error) {
+// An unknown or disabled model is an error, never silently replaced. The only
+// substitution is the opt-in vision reroute (cfg.Vision) for media sent to a
+// text-only model.
+func Resolve(cfg config.Config, requestedModel string, media Media) (ResolvedTarget, error) {
 	reqClean := cleanRequestedModel(requestedModel, cfg.Antigravity.ModelPrefix)
 	catalog := buildCatalog(cfg)
 	if len(catalog) == 0 {
@@ -34,7 +41,7 @@ func Resolve(cfg config.Config, requestedModel string) (ResolvedTarget, error) {
 	}
 	if t, ok := lookupTarget(catalog, reqClean); ok {
 		t.Reason = "direct"
-		return t, nil
+		return applyVisionRoute(cfg, catalog, t, media), nil
 	}
 	// Antigravity's tier-gated "Orchestrator" picker row is injected into the
 	// catalog when unlockOrchestrator is on; it maps to the first enabled
@@ -53,12 +60,51 @@ func Resolve(cfg config.Config, requestedModel string) (ResolvedTarget, error) {
 					if m.Reasoning {
 						t.EffortOverride = "high"
 					}
-					return t, nil
+					return applyVisionRoute(cfg, catalog, t, media), nil
 				}
 			}
 		}
 	}
 	return ResolvedTarget{}, fmt.Errorf("%w: %q (enable it in DC AI Studio → Models, then restart Antigravity if it is still listed)", ErrUnknownModel, requestedModel)
+}
+
+func applyVisionRoute(cfg config.Config, catalog map[string]ResolvedTarget, t ResolvedTarget, media Media) ResolvedTarget {
+	if !cfg.Vision.AutoRoute || !needsVision(t.Model, media) {
+		return t
+	}
+	vt, ok := VisionTarget(cfg)
+	if !ok || needsVision(vt.Model, media) {
+		return t
+	}
+	vt.Reason = "vision-reroute"
+	vt.EffortOverride = t.EffortOverride
+	return vt
+}
+
+func needsVision(m config.ModelConfig, media Media) bool {
+	return (media.Image && !m.SupportsMedia("image")) || (media.Video && !m.SupportsMedia("video"))
+}
+
+// VisionTarget returns the model used for vision reroutes: the configured
+// cfg.Vision.Model, or the first enabled image-capable model.
+func VisionTarget(cfg config.Config) (ResolvedTarget, bool) {
+	catalog := buildCatalog(cfg)
+	if want := strings.TrimSpace(cfg.Vision.Model); want != "" {
+		if t, ok := lookupTarget(catalog, cleanRequestedModel(want, cfg.Antigravity.ModelPrefix)); ok && t.Model.SupportsMedia("image") {
+			return t, true
+		}
+	}
+	for _, p := range cfg.Providers {
+		if !p.Enabled {
+			continue
+		}
+		for _, m := range p.Models {
+			if m.Enabled && m.SupportsMedia("image") {
+				return ResolvedTarget{Provider: p, Model: m, Ref: p.ID + "/" + m.ID}, true
+			}
+		}
+	}
+	return ResolvedTarget{}, false
 }
 
 func buildCatalog(cfg config.Config) map[string]ResolvedTarget {

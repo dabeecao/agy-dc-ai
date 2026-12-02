@@ -47,23 +47,23 @@ func testConfig() config.Config {
 func TestResolveDirectOnly(t *testing.T) {
 	cfg := testConfig()
 	for _, req := range []string{"minimax-m3.1-flash", "MiniMax-M3.1-Flash", "minimax/MiniMax-M3.1-Flash", "dcai/minimax-m3.1-flash", "models/qwen4-max"} {
-		target, err := Resolve(cfg, req)
+		target, err := Resolve(cfg, req, Media{})
 		if err != nil || target.Reason != "direct" {
 			t.Fatalf("Resolve(%q) = %+v, %v", req, target, err)
 		}
 	}
 	// Unknown or tier-style names are errors, never silently rerouted.
 	for _, req := range []string{"flash", "pro", "prometheus", "gemini-3.5-flash"} {
-		if _, err := Resolve(cfg, req); !errors.Is(err, ErrUnknownModel) {
+		if _, err := Resolve(cfg, req, Media{}); !errors.Is(err, ErrUnknownModel) {
 			t.Fatalf("Resolve(%q) should be ErrUnknownModel, got %v", req, err)
 		}
 	}
 	cfg.Providers[1].Models[0].Enabled = false
-	if _, err := Resolve(cfg, "qwen4-max"); !errors.Is(err, ErrUnknownModel) {
+	if _, err := Resolve(cfg, "qwen4-max", Media{}); !errors.Is(err, ErrUnknownModel) {
 		t.Fatalf("disabled model must not resolve, got %v", err)
 	}
 	cfg.Providers[0].Enabled = false
-	if _, err := Resolve(cfg, "minimax-m3.1-flash"); !errors.Is(err, ErrNoModels) {
+	if _, err := Resolve(cfg, "minimax-m3.1-flash", Media{}); !errors.Is(err, ErrNoModels) {
 		t.Fatalf("expected ErrNoModels, got %v", err)
 	}
 }
@@ -72,7 +72,7 @@ func TestResolveOrchestratorPlaceholder(t *testing.T) {
 	cfg := testConfig()
 
 	cfg.Antigravity.UnlockOrchestrator = true
-	target, err := Resolve(cfg, "gemini-pro-orchestrator")
+	target, err := Resolve(cfg, "gemini-pro-orchestrator", Media{})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -85,8 +85,35 @@ func TestResolveOrchestratorPlaceholder(t *testing.T) {
 
 	// Disabled: the placeholder name must not take the placeholder route.
 	cfg.Antigravity.UnlockOrchestrator = false
-	target, err = Resolve(cfg, "gemini-pro-orchestrator")
+	target, err = Resolve(cfg, "gemini-pro-orchestrator", Media{})
 	if err == nil && target.Reason == "orchestrator-placeholder" {
 		t.Fatalf("placeholder route active while unlock disabled")
+	}
+}
+
+func TestVisionReroute(t *testing.T) {
+	cfg := testConfig()
+	img := Media{Image: true}
+
+	target, err := Resolve(cfg, "minimax-m3.1-flash", img)
+	if err != nil || target.Reason != "vision-reroute" || target.Ref != "qwen/qwen4-max" {
+		t.Fatalf("expected vision reroute to qwen4-max, got %+v, %v", target, err)
+	}
+	// Text-only request and vision-capable target stay direct.
+	if target, _ := Resolve(cfg, "minimax-m3.1-flash", Media{}); target.Reason != "direct" {
+		t.Fatalf("text request rerouted: %+v", target)
+	}
+	if target, _ := Resolve(cfg, "qwen4-max", img); target.Reason != "direct" {
+		t.Fatalf("vision model rerouted: %+v", target)
+	}
+	// Disabled -> stays on the picked model.
+	cfg.Vision.AutoRoute = false
+	if target, _ := Resolve(cfg, "minimax-m3.1-flash", img); target.Reason != "direct" {
+		t.Fatalf("reroute while disabled: %+v", target)
+	}
+	// Configured model that is not vision-capable falls back to the first vision model.
+	cfg.Vision = config.VisionConfig{AutoRoute: true, Model: "minimax/MiniMax-M3.1-Flash"}
+	if target, _ := Resolve(cfg, "minimax-m3.1-flash", img); target.Ref != "qwen/qwen4-max" {
+		t.Fatalf("expected fallback to first vision model, got %+v", target)
 	}
 }

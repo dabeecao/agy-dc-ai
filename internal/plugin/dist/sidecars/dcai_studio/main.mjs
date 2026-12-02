@@ -1522,6 +1522,15 @@ const HTML = `<!DOCTYPE html>
     <!-- SETTINGS -->
     <section class="panel" id="panel-settings" role="tabpanel">
       <div class="card">
+        <div class="ch"><span class="ch-title">Vision</span></div>
+        <div class="toggle-row">
+          <div><div class="toggle-label">Route images from text-only models</div><div class="mut">When a model without image input (e.g. DeepSeek) gets an image or video, send that request to the vision model below</div></div>
+          <label class="switch"><input type="checkbox" id="vs-route" class="cfg" aria-label="Route images from text-only models" /><span class="switch-track" aria-hidden="true"></span></label>
+        </div>
+        <div class="field"><label for="vs-model">Vision model</label><select id="vs-model" class="cfg"></select></div>
+      </div>
+
+      <div class="card">
         <div class="ch"><span class="ch-title">Guardrails</span></div>
         <div class="grid-2">
           <div class="field"><label for="gd-rpm">Max requests / min</label><input type="number" id="gd-rpm" class="cfg" min="0" max="10000" /></div>
@@ -1964,6 +1973,7 @@ function renderActivity() {
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">' +
         '<div style="min-width:0;"><code>' + esc(r.requestedModel) + '</code> › <strong>' + esc(r.modelId || r.modelRef) + '</strong></div>' +
         '<div style="display:flex;gap:4px;flex-wrap:wrap;">' +
+          (r.routeReason === 'vision-reroute' ? '<span class="badge b-primary" title="Image sent to the vision model">vision</span>' : '') +
           (r.effort ? '<span class="badge b-gray">' + esc(r.effort) + '</span>' : '') +
           '<span class="badge ' + sc + '">' + (Number(r.statusCode) || 0) + '</span></div>' +
       '</div>' +
@@ -1976,9 +1986,19 @@ function renderActivity() {
   }).join('') || '<div class="empty-state">No matching requests yet.</div>';
 }
 
+function visionModelRefs() {
+  const out = [];
+  for (const p of state.config.providers || []) {
+    if (!p.enabled) continue;
+    for (const m of p.models || []) {
+      if (m.enabled && (m.inputs || []).includes('image')) out.push({ ref: p.id + '/' + m.id, label: m.name || m.alias || m.id });
+    }
+  }
+  return out;
+}
 function renderSettings() {
   const c = state.config;
-  const sig = JSON.stringify([c.guardrails, c.antigravity, c.server?.port]);
+  const sig = JSON.stringify([c.guardrails, c.vision, c.antigravity, c.server?.port, visionModelRefs()]);
   if (sig === state.lastFormSig) return;
   state.lastFormSig = sig;
   const g = c.guardrails || {};
@@ -1986,6 +2006,14 @@ function renderSettings() {
   $('#gd-concurrent').value = g.maxConcurrent ?? '';
   $('#gd-retries').value = g.maxRetries ?? '';
   $('#srv-port').value = c.server?.port ?? '';
+  const v = c.vision || {};
+  $('#vs-route').checked = !!v.autoRoute;
+  const sel = $('#vs-model');
+  const refs = visionModelRefs();
+  sel.innerHTML = '<option value="">Auto (first enabled vision model)</option>' +
+    refs.map((r) => '<option value="' + esc(r.ref) + '">' + esc(r.label) + '</option>').join('');
+  if (v.model && !refs.some((r) => r.ref === v.model)) sel.insertAdjacentHTML('beforeend', '<option value="' + esc(v.model) + '">' + esc(v.model) + ' (unavailable)</option>');
+  sel.value = v.model || '';
   const a = c.antigravity || {};
   $('#agy-prefix').value = a.modelPrefix || '';
   $('#agy-settings-path').value = a.settingsPath || '';
@@ -2000,6 +2028,7 @@ function collectSettings() {
     maxRetries: num('#gd-retries'),
   });
   c.server = Object.assign({}, c.server, { port: num('#srv-port') || c.server.port });
+  c.vision = { autoRoute: $('#vs-route').checked, model: $('#vs-model').value };
   c.antigravity = Object.assign({}, c.antigravity, {
     modelPrefix: $('#agy-prefix').value, settingsPath: $('#agy-settings-path').value.trim(),
     ideSettingsPath: $('#agy-ide-settings-path').value.trim(), unlockOrchestrator: $('#agy-unlock-orch').checked,
