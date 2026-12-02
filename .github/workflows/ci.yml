@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+      - name: Sync embedded plugin
+        shell: bash
+        run: |
+          rm -rf internal/plugin/dist
+          mkdir -p internal/plugin/dist
+          cp -r plugin/. internal/plugin/dist/
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race -count=1 ./...
+      - name: JS syntax
+        run: |
+          node --check plugin/sidecars/dcai_studio/main.mjs
+      - name: Shell syntax
+        if: runner.os != 'Windows'
+        run: |
+          bash -n install.sh
+
+  cross-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+      - name: Cross-compile all platforms
+        run: make cross

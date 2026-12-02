@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agy-dc-ai-telemetry": {
+      "command": "agy-dc-ai",
+      "args": ["mcp"]
+    }
+  }
+}

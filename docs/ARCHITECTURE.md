@@ -1,0 +1,81 @@
+# Architecture & Security Design
+
+## 1. Request Pipeline
+
+### A. Gemini Wire Proxy (`/v1beta/*`, `/v1/*`, `/models/*`)
+
+1. **Ingress (`internal/server/proxy.go`)** — bounded request bodies (32 MB for images). `:countTokens` is estimated locally. A `<model>@<effort>` suffix (emitted by the Antigravity picker's thinking levels) becomes an explicit effort override.
+2. **Guardrails (`internal/router/breaker.go`)** — sliding 60 s rate limit, concurrency cap, per-provider circuit breaker with a single half-open probe.
+3. **Smart router (`internal/router/router.go`)** — background guard (title / `/compact` → fast model at `minimal`), direct lookup by `dcai/<alias>`, `provider/model`, alias or id, Orchestrator placeholder, tier aliases (`flash`, `flash_lite`, `pro`), multimodal reroute for text-only targets, ordered fallbacks.
+4. **Translation (`internal/protocol/openai.go`)** — Gemini → DC AI `/v1/chat/completions`:
+   - JSON Schema normalization (Gemini uppercase types, string-encoded integer keywords), tool-call/tool-result pairing repair after compaction (`sanitizeOpenAIMessages`), images as `image_url` data URLs.
+   - Assistant thoughts are replayed as `reasoning_content` on reasoning models (DeepSeek/Kimi/GLM-style thinking models require it on tool-call turns).
+   - **Reasoning** (`ResolveEffort` + `applyDCAIReasoning`): effort = explicit override → Gemini `thinkingLevel`/`thinkingBudget` → model default, clamped to the model's ladder (ties round up). Wire shape follows `thinking.format`:
+
+     | `format` | Fields |
+     |---|---|
+     | `thinking` (default) | `thinking.type` enabled/disabled + `reasoning_effort` |
+     | `reasoning_effort` | `reasoning_effort` only (Mistral) |
+     | `claude_adaptive` | `thinking.type=adaptive` + `output_config.effort` (no `disabled` for always-on models) |
+     | `claude_manual` | `thinking.type=enabled` + `budget_tokens` (< `max_tokens`) |
+
+   - Responses: streamed `reasoning_content`/`reasoning` → Gemini `thought` parts, tool calls emitted in index order with a base64 placeholder `thoughtSignature`, usage incl. `prompt_tokens_details.cached_tokens` / `prompt_cache_hit_tokens`.
+
+### B. DC AI catalog (`internal/dcai/catalog.go`)
+
+- `FetchModels` → `GET {baseUrl}/models` (Bearer), drops non-chat ids (embeddings, TTS/STT, image/video generation).
+- `ToModelConfig` infers, in priority order: gateway metadata (`reasoning`, `vision`, `reasoning_options`, `default_reasoning_effort`, `context_length`, `max_tokens`, `modalities`, `capabilities`) → curated per-family rules ported from dc-ai-copilot (Claude adaptive/manual regexes, Gemini level table, GPT-5.x ladders, DeepSeek/Mistral/GLM/Grok) → keyword heuristics.
+- `MergeModels` keeps user `enabled`, alias, roles, tags, and manual thinking overrides across refreshes.
+
+### C. CloudCode & AICode interception (`internal/server/cloudcode.go`)
+
+Only three metadata endpoints are augmented so DC AI models appear next to native ones:
+- `POST /v1internal:fetchAvailableModels` → `InjectDCAIModelsIntoCatalog` (grouped thinking levels from each model's ladder, padded `maxTokens`)
+- `POST /v1internal:listExperiments` and `GET /v1alpha:fetchConfig` → orchestrator/executor role injection
+
+Everything else — including all prompts for native Google models — is passed through with the session's own OAuth headers.
+
+### D. Integration surfaces (`internal/antigravity/`)
+
+| Surface | Mechanism |
+|---|---|
+| Desktop App 2.0 | Fail-safe shell env hook (`CLOUD_CODE_URL`, `GOOGLE_GEMINI_BASE_URL`, `AICODE_ENDPOINT_URL`) active only while Antigravity resolves its environment and the gateway is healthy |
+| CLI (`agy`) | `customModelsConfig.customModels` in `~/.gemini/antigravity-cli/settings.json` |
+| Antigravity IDE | `jetski.cloudCodeUrl` + `codeiumDev.languageServerEnv` in the IDE user `settings.json` (JSONC-safe, never overwrites a real user key) |
+
+`ApplySync` reports `settingsChanged` only when bytes on disk actually changed, so the Studio shows a restart hint only when needed.
+
+## 2. Plugin (`plugin/`)
+
+- **DC AI Studio sidecar** (`plugin/sidecars/dcai_studio/main.mjs`): Models (toggle/test, effort badges), Account (key, base URL, refresh, probes), Usage, Activity, Settings (routing, guardrails, Antigravity sync, Orchestrator unlock). Proxies to `/api/v1/*` on the gateway.
+- **MCP** (`agy-dc-ai mcp`): read-only `dcai_status`, `dcai_stats`, `dcai_routes`.
+- No lifecycle hooks (Antigravity IDE LS 2.5.x panics on hook `injectSteps` payloads).
+
+## 3. Admin API
+
+| Route | Purpose |
+|---|---|
+| `GET /api/v1/overview` | status, models (with efforts), health, telemetry summary, sync state |
+| `GET/PUT /api/v1/config[?sync=1]` | masked config read / validated save (+ optional sync) |
+| `POST /api/v1/config/reload` | reload the vault after CLI edits |
+| `POST /api/v1/dcai/refresh` | fetch DC AI models, merge, save, optional sync |
+| `POST /api/v1/providers/models` | preview DC AI models without saving |
+| `POST /api/v1/providers/test`, `/test-tools` | chat / tool-calling probes |
+| `POST /api/v1/antigravity/sync` | apply / remove integration |
+| `GET /api/v1/events` | live request SSE |
+
+## 4. Security Model
+
+| Layer | Control |
+|---|---|
+| Bind | Loopback only; `0.0.0.0` rejected on load and save |
+| Admin API | Loopback `Host` check (DNS rebinding), `Sec-Fetch-Site: cross-site` and foreign `Origin` blocked, JSON `Content-Type` on mutations, method enforcement |
+| Outbound | Remote upstreams must be `https://`; metadata/link-local hosts blocked; redirects re-validated and stripped of credentials cross-host |
+| Secrets | `SecretString` masking everywhere, masked custom headers, `0600` vault in a `0700` dir, atomic writes, symlink rejection |
+| Telemetry | Prompts never persisted; upstream error bodies reduced to status codes before writing `metrics.json` |
+
+## 5. Invariants
+
+- Every `thoughtSignature` emitted on the Gemini wire is valid standard base64 (`protocol.PlaceholderThoughtSignature`); no provider data is smuggled through it, so switching between DC AI and native Gemini models never triggers `INVALID_THOUGHT_SIGNATURE`.
+- Never send a reasoning level the model's ladder doesn't list, and never send `disabled` to a model that can't turn thinking off — DC AI rejects these (often as a misleading 502).
+- Avoid identical consecutive tool-call polling loops; some upstream vendors reject repetitive tool history.
