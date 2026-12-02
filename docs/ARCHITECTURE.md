@@ -27,6 +27,12 @@
 - `ToModelConfig` infers, in priority order: gateway metadata (`reasoning`, `vision`, `reasoning_options`, `default_reasoning_effort`, `context_length`, `max_tokens`, `modalities`, `capabilities`) → curated per-family rules ported from dc-ai-copilot (Claude adaptive/manual regexes, Gemini level table, GPT-5.x ladders, DeepSeek/Mistral/GLM/Grok) → keyword heuristics.
 - `MergeModels` keeps user `enabled`, alias, roles, tags, and manual thinking overrides across refreshes.
 
+### B2. Quota & billing (`internal/dcai/billing.go`, `internal/server/billing.go`)
+
+- Same endpoint contract as dc-ai-copilot: subscription `/v1/dashboard/billing/subscription` → `/dashboard/billing/subscription`; usage `/v1/usage` → `/usage` → `/v1/dashboard/billing/usage` → `/dashboard/billing/usage` (404 falls through to the next path). Paths attach to the gateway root (`/v1` stripped).
+- Both endpoints are fetched concurrently; one failing only adds a `warnings` entry. Precedence: usage window wins for spend (`used_usd`, else `total_usage` cents), subscription wins for limits/counters. Window `cost` is in cents. Absent numbers stay `null`.
+- `GET /api/v1/dcai/billing` caches for 60 s per base URL + key; `?force=1` / `POST` bypasses it.
+
 ### C. CloudCode & AICode interception (`internal/server/cloudcode.go`)
 
 Only three metadata endpoints are augmented so DC AI models appear next to native ones:
@@ -47,8 +53,8 @@ Everything else — including all prompts for native Google models — is passed
 
 ## 2. Plugin (`plugin/`)
 
-- **DC AI Studio sidecar** (`plugin/sidecars/dcai_studio/main.mjs`): Models (toggle/test, effort badges), Account (key, base URL, refresh, probes), Usage, Activity, Settings (routing, guardrails, Antigravity sync, Orchestrator unlock). Proxies to `/api/v1/*` on the gateway.
-- **MCP** (`agy-dc-ai mcp`): read-only `dcai_status`, `dcai_stats`, `dcai_routes`.
+- **DC AI Studio sidecar** (`plugin/sidecars/dcai_studio/main.mjs`): Models (toggle/test, effort badges), Account (key, base URL, refresh, probes), Usage (quota & billing, local telemetry), Activity, Settings (routing, guardrails, Antigravity sync, Orchestrator unlock). Proxies to `/api/v1/*` on the gateway.
+- **MCP** (`agy-dc-ai mcp`): read-only `dcai_status`, `dcai_stats`, `dcai_billing`, `dcai_routes`.
 - No lifecycle hooks (Antigravity IDE LS 2.5.x panics on hook `injectSteps` payloads).
 
 ## 3. Admin API
@@ -59,6 +65,7 @@ Everything else — including all prompts for native Google models — is passed
 | `GET/PUT /api/v1/config[?sync=1]` | masked config read / validated save (+ optional sync) |
 | `POST /api/v1/config/reload` | reload the vault after CLI edits |
 | `POST /api/v1/dcai/refresh` | fetch DC AI models, merge, save, optional sync |
+| `GET/POST /api/v1/dcai/billing[?force=1]` | DC AI quota & billing (cached 60 s) |
 | `POST /api/v1/providers/models` | preview DC AI models without saving |
 | `POST /api/v1/providers/test`, `/test-tools` | chat / tool-calling probes |
 | `POST /api/v1/antigravity/sync` | apply / remove integration |

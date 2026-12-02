@@ -23,7 +23,8 @@ Dùng các model của **[DC AI](https://dc-ai.dabeecao.org)** (`https://dc-ai.d
   Mức effort được kẹp theo thang model hỗ trợ; chỉ gửi "tắt" cho model thật sự tắt được thinking.
 - **Dịch chuẩn Antigravity:** Gemini wire ⇄ OpenAI Chat Completions, có streaming, tool call, ảnh, `reasoning_content` hiển thị như thought và được replay ở lượt tool call, thống kê cache.
 - **Định tuyến thông minh:** model chỉ-text (vd. DeepSeek) có thể tự chuyển request có ảnh sang model vision; tác vụ nền (tạo tiêu đề, `/compact`) đi qua model nhanh ở effort thấp; fallback tự động khi 429/5xx kèm circuit breaker.
-- **DC AI Studio** (Models · Account · Usage · Activity · Settings) theo theme Antigravity, cùng các MCP tool chỉ-đọc (`dcai_status`, `dcai_stats`, `dcai_routes`).
+- **Bảng hạn mức & chi phí giống dc-ai-copilot:** chu kỳ hiện tại (đã dùng / giới hạn / còn lại, đếm ngược reset), hạn mức hôm nay và tỉ lệ dùng, số dư khả dụng, gói/giới hạn, bảng chi phí các chu kỳ gần đây — lấy từ DC AI gateway (`/v1/dashboard/billing/subscription`, `/v1/usage` và các đường dẫn dự phòng). Thiếu dữ liệu sẽ hiện "—", không bịa số 0. Có trong tab **Usage** của Studio, lệnh `agy-dc-ai usage` và MCP tool `dcai_billing`.
+- **DC AI Studio** (Models · Account · Usage · Activity · Settings) theo theme Antigravity, cùng các MCP tool chỉ-đọc (`dcai_status`, `dcai_stats`, `dcai_billing`, `dcai_routes`).
 - **An toàn:** admin API chỉ loopback (chống DNS rebinding/CSRF), API key lưu trong vault `0600` và luôn bị che, không log prompt, có backup `.agy-dc-ai.bak` và `uninstall` sạch.
 
 ## Cài đặt (build từ source, Go 1.26+)
@@ -45,6 +46,7 @@ agy-dc-ai login                 # lưu key, lấy model, sync Antigravity
 agy-dc-ai models list
 agy-dc-ai models refresh        # cập nhật khi DC AI thêm model mới
 agy-dc-ai models disable gemini-3.6-flash
+agy-dc-ai usage                 # hạn mức, số dư, chi phí các chu kỳ gần đây
 agy-dc-ai test --model claude-sonnet-4-6
 agy-dc-ai doctor
 ```

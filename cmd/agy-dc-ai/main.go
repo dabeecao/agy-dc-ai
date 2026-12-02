@@ -42,6 +42,8 @@ func main() {
 		err = cmdLogin(args)
 	case "models":
 		err = cmdModels(args)
+	case "usage", "billing", "quota":
+		err = cmdUsage(args)
 	case "test":
 		err = cmdTest(args)
 	case "test-tools":
@@ -86,6 +88,7 @@ func printUsage() {
 Usage:
   agy-dc-ai login [--api-key-env DC_AI_API_KEY] [--base-url URL]   Save DC AI key, fetch models, sync Antigravity
   agy-dc-ai models [list|refresh|enable|disable] [ids...|all]      Manage DC AI models
+  agy-dc-ai usage [--json]                                         Show DC AI quota, balance & recent costs
   agy-dc-ai test [--model id]                                      Probe a DC AI model via the gateway
   agy-dc-ai test-tools [--model id]                                Verify tool calling for a DC AI model
   agy-dc-ai serve [--port 24190] [--config path]                   Start loopback gateway

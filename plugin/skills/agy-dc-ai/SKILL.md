@@ -11,6 +11,7 @@ Use this skill when the user asks to add DC AI models to Antigravity, refresh th
 When the `agy-dc-ai-telemetry` MCP server is enabled, prefer:
 - `dcai_status` — gateway uptime, endpoint, DC AI models, circuit-breaker health
 - `dcai_stats` — request totals, cache hit rate, TTFT/latency, per-model breakdown
+- `dcai_billing` — DC AI quota: window used/limit/remaining, daily quota, spendable balance, recent window costs
 - `dcai_routes` — tier mappings (`flash`, `flash_lite`, `pro`), background guard, multimodal route, fallback order
 
 ## 2. Non-Interactive CLI (`--json`)
@@ -18,6 +19,7 @@ When the `agy-dc-ai-telemetry` MCP server is enabled, prefer:
 - **Refresh models** after DC AI adds new ones: `agy-dc-ai models refresh --json`
 - **List / toggle models**: `agy-dc-ai models list`, `agy-dc-ai models enable <id>`, `agy-dc-ai models disable <id>`
 - **Probe**: `agy-dc-ai test --model <id> --json`, `agy-dc-ai test-tools --model <id> --json`
+- **Quota & billing**: `agy-dc-ai usage --json`
 - **Diagnostics**: `agy-dc-ai doctor --json`
 - **Re-sync Antigravity (App 2.0 / IDE / CLI)**: `agy-dc-ai sync-antigravity`
 

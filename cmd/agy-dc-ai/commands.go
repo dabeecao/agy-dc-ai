@@ -327,3 +327,133 @@ func callGatewayProbe(cfgPath, path, modelID string, jsonOut bool, label string)
 	}
 	return fmt.Errorf("%s probe failed: %v", strings.ToLower(label), out["error"])
 }
+
+// cmdUsage prints DC AI quota/billing directly from the gateway endpoints
+// (does not require the local gateway to be running).
+func cmdUsage(args []string) error {
+	fs := flag.NewFlagSet("usage", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "Path to config.json vault")
+	jsonOut := fs.Bool("json", false, "Emit JSON output")
+	_ = fs.Parse(args)
+
+	store, err := config.NewStore(*cfgPath)
+	if err != nil {
+		return err
+	}
+	prov := dcaiProvider(store.Get())
+	if prov.APIKey.IsEmpty() {
+		return errors.New("no DC AI API key saved yet; run `agy-dc-ai login` first")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	b, err := dcai.FetchBilling(ctx, &http.Client{Timeout: 12 * time.Second}, prov.BaseURL, prov.APIKey.Expose())
+	if err != nil {
+		return errors.New(config.RedactText(err.Error(), prov.APIKey))
+	}
+	if *jsonOut {
+		out, _ := json.MarshalIndent(b, "", "  ")
+		fmt.Println(string(out))
+		return nil
+	}
+
+	usd := func(v *float64) string {
+		if v == nil {
+			return "—"
+		}
+		s := strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.4f", *v), "0"), ".")
+		return "$" + s
+	}
+	cnt := func(v *float64) string {
+		if v == nil {
+			return "—"
+		}
+		return fmtCount(*v)
+	}
+	pct := func(used, limit *float64) string {
+		if used == nil || limit == nil || *limit <= 0 {
+			return ""
+		}
+		p := *used / *limit * 100
+		filled := int(min(100, max(0, p)) / 5)
+		return fmt.Sprintf("  [%s%s] %.0f%%", strings.Repeat("█", filled), strings.Repeat("░", 20-filled), p)
+	}
+
+	title := "DC AI quota & billing"
+	if b.AccountName != "" {
+		title += " — " + b.AccountName
+	}
+	fmt.Println(title)
+	if b.Plan != "" || b.QuotaPeriod != "" {
+		fmt.Printf("  Plan: %s  Period: %s\n", orDash(b.Plan), orDash(b.QuotaPeriod))
+	}
+	w := b.Window
+	fmt.Println("Current window")
+	fmt.Printf("  Used %s / Limit %s · Remaining %s%s\n", usd(w.UsedUSD), usd(w.LimitUSD), usd(w.RemainingUSD), pct(w.UsedUSD, w.LimitUSD))
+	fmt.Printf("  Requests %s · Tokens %s · Resets %s%s\n", cnt(w.TotalRequests), cnt(w.Tokens), orDash(fmtTime(w.ResetsAt)), resetIn(w.ResetInSeconds))
+	fmt.Println("Daily quota")
+	fmt.Printf("  Used %s / Limit %s · Remaining %s%s\n", usd(b.DailyUsedUSD), usd(b.DailyLimitUSD), usd(b.DailyRemainingUSD), pct(b.DailyUsedUSD, b.DailyLimitUSD))
+	if b.DailyUsedTokens != nil || b.DailyResetsAt != "" {
+		fmt.Printf("  Tokens today %s · Resets %s\n", cnt(b.DailyUsedTokens), orDash(fmtTime(b.DailyResetsAt)))
+	}
+	fmt.Printf("Spendable balance: %s", usd(b.RemainingSpendableUSD))
+	if b.HardLimitUSD != nil || b.SoftLimitUSD != nil {
+		fmt.Printf("  (hard limit %s, soft limit %s)", usd(b.HardLimitUSD), usd(b.SoftLimitUSD))
+	}
+	fmt.Println()
+	if n := len(b.WindowCosts); n > 0 {
+		fmt.Println("Recent windows")
+		fmt.Printf("  %-22s %10s %10s %12s\n", "WINDOW", "REQUESTS", "TOKENS", "COST (USD)")
+		start := max(0, n-8)
+		for i, c := range b.WindowCosts[start:] {
+			id := c.ID
+			if id == "" {
+				id = fmt.Sprintf("#%d", start+i+1)
+			}
+			if start+i == n-1 {
+				id += " (current)"
+			}
+			fmt.Printf("  %-22s %10s %10s %12s\n", id, cnt(c.Requests), cnt(c.Tokens), usd(c.CostUSD))
+		}
+	}
+	for _, warn := range b.Warnings {
+		fmt.Fprintf(os.Stderr, "! %s\n", warn)
+	}
+	return nil
+}
+
+func orDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "—"
+	}
+	return s
+}
+
+func fmtCount(v float64) string {
+	switch {
+	case v >= 1e6:
+		return fmt.Sprintf("%.2fM", v/1e6)
+	case v >= 1e3:
+		return fmt.Sprintf("%.1fK", v/1e3)
+	default:
+		return fmt.Sprintf("%.0f", v)
+	}
+}
+
+func fmtTime(iso string) string {
+	if iso == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339, iso)
+	if err != nil {
+		return iso
+	}
+	return t.Local().Format("2006-01-02 15:04")
+}
+
+func resetIn(sec *float64) string {
+	if sec == nil || *sec < 0 {
+		return ""
+	}
+	d := time.Duration(*sec) * time.Second
+	return fmt.Sprintf(" (in %dh %dm)", int(d.Hours()), int(d.Minutes())%60)
+}

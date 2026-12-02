@@ -86,6 +86,11 @@ func RunMCPServer(gatewayBaseURL string) error {
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{
+						"name":        "dcai_billing",
+						"description": "Get DC AI account quota and spend: current window used/limit/remaining, daily quota, spendable balance, plan, and recent window costs.",
+						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+					},
+					{
 						"name":        "dcai_routes",
 						"description": "Inspect tier mapping (flash/pro), background guard, multimodal auto-routing, and fallback order.",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
@@ -123,6 +128,9 @@ func RunMCPServer(gatewayBaseURL string) error {
 
 func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
 	endpoint := baseURL + "/api/v1/overview"
+	if name == "dcai_billing" {
+		endpoint = baseURL + "/api/v1/dcai/billing"
+	}
 	res, err := client.Get(endpoint)
 	if err != nil {
 		return fmt.Sprintf("agy-dc-ai gateway not reachable at %s: %v. Start it with `agy-dc-ai serve`.", baseURL, err), true
@@ -142,6 +150,12 @@ func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
 	}
 
 	switch name {
+	case "dcai_billing":
+		if ok, _ := parsed["ok"].(bool); !ok {
+			return fmt.Sprintf("DC AI quota unavailable: %v", parsed["error"]), true
+		}
+		b, _ := json.MarshalIndent(parsed["billing"], "", "  ")
+		return string(b), false
 	case "dcai_status":
 		compact := map[string]any{
 			"gateway":  baseURL,

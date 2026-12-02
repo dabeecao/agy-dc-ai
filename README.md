@@ -23,7 +23,8 @@ Use **[DC AI](https://dc-ai.dabeecao.org)** models (`https://dc-ai.dabeecao.org/
   Efforts are clamped to what the model supports; "off" is only sent to models that can actually disable thinking.
 - **Antigravity-native translation.** Gemini wire ⇄ OpenAI Chat Completions with streaming, tool calls, images, `reasoning_content` streamed as thoughts and replayed on tool-call turns, cache-hit telemetry.
 - **Vision awareness & smart routing.** Text-only models (e.g. DeepSeek) can auto-reroute image requests to a vision model; background utility calls (titles, `/compact`) go to a fast model at low effort; automatic fallback on 429/5xx with circuit breakers.
-- **DC AI Studio** sidecar (Models · Account · Usage · Activity · Settings) themed from Antigravity's own tokens, plus read-only MCP tools (`dcai_status`, `dcai_stats`, `dcai_routes`).
+- **Quota & billing like dc-ai-copilot.** Current window used/limit/remaining with reset countdown, daily quota and usage rate, spendable balance, plan/limits, and the recent window cost table — read from the DC AI gateway (`/v1/dashboard/billing/subscription`, `/v1/usage`, with fallbacks). Missing values show as "—", never a made-up zero. Available in the Studio **Usage** tab, `agy-dc-ai usage`, and the `dcai_billing` MCP tool.
+- **DC AI Studio** sidecar (Models · Account · Usage · Activity · Settings) themed from Antigravity's own tokens, plus read-only MCP tools (`dcai_status`, `dcai_stats`, `dcai_billing`, `dcai_routes`).
 - **Safe by default.** Loopback-only admin API (DNS-rebinding/CSRF guards), API key stored in a `0600` vault and masked everywhere, prompts never logged, `.agy-dc-ai.bak` backups and a clean `uninstall`.
 
 ## Install (build from source, Go 1.26+)
@@ -56,6 +57,7 @@ agy-dc-ai login                 # saves key, fetches models, syncs Antigravity
 agy-dc-ai models list           # see Antigravity IDs, inputs, reasoning ladders
 agy-dc-ai models refresh        # pick up new DC AI models later
 agy-dc-ai models disable gemini-3.6-flash
+agy-dc-ai usage                 # quota, balance, recent window costs
 agy-dc-ai test --model claude-sonnet-4-6
 agy-dc-ai test-tools --model deepseek-v4-flash
 agy-dc-ai doctor
@@ -69,6 +71,7 @@ Pick a model in Antigravity, or call it explicitly with an effort suffix, e.g. `
 |---|---|
 | `agy-dc-ai login [--api-key-env VAR] [--base-url URL] [--enable-all] [--sync] [--json]` | Save the DC AI key, fetch models, sync Antigravity |
 | `agy-dc-ai models [list\|refresh\|enable\|disable] [ids…\|all]` | Manage DC AI models |
+| `agy-dc-ai usage [--json]` | DC AI quota, daily usage, balance and recent window costs |
 | `agy-dc-ai test` / `test-tools [--model id]` | Probe chat / tool calling through the gateway |
 | `agy-dc-ai serve [--port 24190]` | Run the loopback gateway |
 | `agy-dc-ai sync-antigravity [--remove] [--unlock-orchestrator]` | Apply/remove Antigravity integration |

@@ -25,6 +25,7 @@ type Server struct {
 	httpClient *http.Client
 	startedAt  time.Time
 	mux        *http.ServeMux
+	billing    billingCache
 }
 
 func New(store *config.Store, tel *telemetry.Store) *Server {
@@ -133,6 +134,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/providers/test", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleTestProvider)))
 	s.mux.HandleFunc("/api/v1/providers/test-tools", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleTestTools)))
 	s.mux.HandleFunc("/api/v1/providers/models", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleDiscoverModels)))
+	s.mux.HandleFunc("/api/v1/dcai/billing", s.protectAdminAPI(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodPost:
+			s.handleDCAIBilling(w, r)
+		default:
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		}
+	}))
 	s.mux.HandleFunc("/api/v1/dcai/refresh", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleDCAIRefresh)))
 	s.mux.HandleFunc("/api/v1/antigravity/sync", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAntigravitySync)))
 	s.mux.HandleFunc("/api/v1/events", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleLiveEvents)))

@@ -1319,6 +1319,17 @@ const HTML = `<!DOCTYPE html>
   .dc-efforts { display:inline-flex; gap:3px; flex-wrap:wrap; }
   .dc-hero { display:flex; flex-direction:column; gap:4px; }
   .dc-hero a { color: var(--by-primary); }
+  .bill-grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap:8px; }
+  .bill-metric { display:flex; flex-direction:column; gap:2px; padding:8px 10px; border:1px solid var(--by-border); border-radius:var(--r-md); background:var(--by-field); min-width:0; }
+  .bill-metric.wide { grid-column: 1 / -1; }
+  .bill-label { font-size:var(--text-2xs); color:var(--by-fg-muted); text-transform:uppercase; letter-spacing:.03em; }
+  .bill-value { font-size:var(--text-base); font-weight:600; font-variant-numeric: tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .bill-sub { font-size:var(--text-2xs); color:var(--by-fg-muted); }
+  .bill-section { margin-top:12px; font-size:var(--text-xs); color:var(--by-fg-2); font-weight:600; }
+  .bill-table { width:100%; border-collapse:collapse; margin-top:6px; font-size:var(--text-xs); font-variant-numeric: tabular-nums; }
+  .bill-table th, .bill-table td { padding:5px 6px; border-bottom:1px solid var(--by-line); text-align:right; }
+  .bill-table th:first-child, .bill-table td:first-child { text-align:left; }
+  .bill-table th { color:var(--by-fg-muted); font-weight:500; }
 </style>
 </head>
 <body>
@@ -1432,6 +1443,16 @@ const HTML = `<!DOCTYPE html>
 
     <!-- USAGE -->
     <section class="panel" id="panel-usage" role="tabpanel">
+      <div class="card">
+        <div class="ch">
+          <span class="ch-title">Quota &amp; billing <span class="badge b-gray" id="bill-plan" hidden></span></span>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="mut" id="bill-updated"></span>
+            <button type="button" class="ghost-btn sm" id="btn-bill-refresh">Refresh</button>
+          </div>
+        </div>
+        <div id="bill-body" class="mut">Loading quota…</div>
+      </div>
       <div class="meta-line">
         <span>Gateway <code id="meta-endpoint">127.0.0.1:24190</code> · <strong id="meta-inflight">0</strong> active · up <strong id="meta-uptime">0s</strong></span>
         <div style="display:flex;align-items:center;gap:6px;">
@@ -1572,6 +1593,7 @@ const state = {
   tab: 'models', overview: null, config: null, offline: false, offlineError: '',
   dirty: false, busy: false, modelSearch: '', chartRange: 'hourly', modelTest: {},
   feedQF: '', feedSearch: '', restartHint: false, lastFormSig: '',
+  billing: null, billingErr: '', billingHasKey: true, billingLoading: false, billingAt: 0,
 };
 
 const $ = (s) => document.querySelector(s);
@@ -1846,6 +1868,7 @@ async function connectAccount() {
   $('#acct-result').textContent = 'Loaded ' + r.models + ' DC AI models.' + (r.syncError ? ' Sync error: ' + r.syncError : '');
   if (settingsChanged(r)) state.restartHint = true;
   toast('DC AI connected: ' + r.models + ' models');
+  state.billingAt = 0;
   await loadAll(false);
   setTab('models');
 }
@@ -2062,6 +2085,87 @@ async function applySync(action) {
   await loadAll(false);
 }
 
+/* ---------- Quota & billing (DC AI gateway) ---------- */
+const BILLING_POLL_MS = 60000;
+function usd(v) { return (typeof v === 'number' && isFinite(v)) ? '$' + v.toFixed(4).replace(/0+$/, '').replace(/[.]$/, '') : '—'; }
+function cnt(v) { return (typeof v === 'number' && isFinite(v)) ? fmt(v) : '—'; }
+function pctOf(used, limit) { return (typeof used === 'number' && typeof limit === 'number' && limit > 0) ? (used / limit) * 100 : undefined; }
+function countdown(sec) { if (typeof sec !== 'number' || !isFinite(sec) || sec < 0) return ''; const h = Math.floor(sec / 3600); const m = Math.floor((sec % 3600) / 60); return (h ? h + 'h ' : '') + m + 'm'; }
+function when(iso) { if (!iso) return '—'; const d = new Date(iso); return isNaN(d.getTime()) ? esc(iso) : d.toLocaleString([], { hour12: false }); }
+function billMetric(label, value, sub, wide) {
+  return '<div class="bill-metric' + (wide ? ' wide' : '') + '"><span class="bill-label">' + esc(label) + '</span><span class="bill-value">' + esc(value) + '</span>' + (sub ? '<span class="bill-sub">' + sub + '</span>' : '') + '</div>';
+}
+function billBar(pct) {
+  if (typeof pct !== 'number') return '';
+  const p = Math.max(0, Math.min(100, pct));
+  return '<div class="track" style="margin-top:4px;"><div class="fill' + (p >= 90 ? ' danger' : p >= 70 ? ' warn' : '') + '" style="width:' + Math.max(1.5, p) + '%"></div></div>';
+}
+async function loadBilling(force = false) {
+  if (state.billingLoading) return;
+  if (!force && state.billingAt && Date.now() - state.billingAt < BILLING_POLL_MS) return;
+  state.billingLoading = true;
+  if (force) $('#bill-body').innerHTML = '<span class="mut">Loading quota…</span>';
+  try {
+    const r = force ? await api('/api/dcai/billing', 'POST', { force: true }) : await api('/api/dcai/billing');
+    state.billingHasKey = r.hasKey !== false;
+    state.billing = r.ok ? r.billing : null;
+    state.billingErr = r.ok ? '' : (r.error || 'Quota data unavailable');
+  } catch (e) {
+    state.billing = null;
+    state.billingErr = e.message || String(e);
+  } finally {
+    state.billingLoading = false;
+    state.billingAt = Date.now();
+    renderBilling();
+  }
+}
+function renderBilling() {
+  const body = $('#bill-body');
+  const planEl = $('#bill-plan');
+  const b = state.billing;
+  planEl.hidden = !(b && b.plan);
+  if (b && b.plan) planEl.textContent = b.plan + (b.quotaPeriod ? ' · ' + b.quotaPeriod : '');
+  $('#bill-updated').textContent = b ? ('Updated ' + new Date(b.fetchedAt).toLocaleTimeString([], { hour12: false })) : '';
+  if (!state.billingHasKey) {
+    body.innerHTML = '<span class="mut">Add your DC AI API key in Account to see quota and billing.</span>';
+    return;
+  }
+  if (!b) {
+    body.innerHTML = state.billingAt ? '<span class="mut">Quota data unavailable' + (state.billingErr ? ': ' + esc(state.billingErr) : '') + '</span>' : '<span class="mut">Loading quota…</span>';
+    return;
+  }
+  const w = b.window || {};
+  const wPct = pctOf(w.usedUsd, w.limitUsd);
+  const dPct = pctOf(b.dailyUsedUsd, b.dailyLimitUsd);
+  const reset = countdown(w.resetInSeconds);
+  let html = '<div class="bill-section" style="margin-top:0;">Current window</div><div class="bill-grid" style="margin-top:6px;">' +
+    billMetric('Used', usd(w.usedUsd), typeof wPct === 'number' ? wPct.toFixed(0) + '% of limit' : '') +
+    billMetric('Limit', usd(w.limitUsd)) +
+    billMetric('Remaining', usd(w.remainingUsd)) +
+    billMetric('Requests', cnt(w.totalRequests)) +
+    billMetric('Tokens', cnt(w.tokens)) +
+    billMetric(reset ? 'Resets in ' + reset : 'Resets at', when(w.resetsAt)) +
+    (typeof wPct === 'number' ? '<div class="bill-metric wide">' + billBar(wPct) + '</div>' : '') +
+  '</div>';
+  html += '<div class="bill-section">Daily &amp; balance</div><div class="bill-grid" style="margin-top:6px;">' +
+    billMetric('Spendable balance', usd(b.remainingSpendableUsd), (typeof b.hardLimitUsd === 'number' ? 'Hard limit ' + esc(usd(b.hardLimitUsd)) : '') + (typeof b.softLimitUsd === 'number' ? ' · Soft ' + esc(usd(b.softLimitUsd)) : '')) +
+    billMetric('Daily quota', usd(b.dailyUsedUsd) + ' / ' + usd(b.dailyLimitUsd), typeof b.dailyRemainingUsd === 'number' ? esc(usd(b.dailyRemainingUsd)) + ' left' : '') +
+    billMetric('Usage rate', typeof dPct === 'number' ? dPct.toFixed(0) + '%' : '—', b.dailyResetsAt ? 'Resets ' + when(b.dailyResetsAt) : '') +
+    (typeof b.dailyUsedTokens === 'number' ? billMetric('Tokens today', cnt(b.dailyUsedTokens)) : '') +
+    (typeof dPct === 'number' ? '<div class="bill-metric wide">' + billBar(dPct) + '</div>' : '') +
+  '</div>';
+  const costs = Array.isArray(b.windowCosts) ? b.windowCosts.slice(-8) : [];
+  if (costs.length) {
+    html += '<div class="bill-section">Recent window activity</div><table class="bill-table"><thead><tr><th>Window</th><th>Requests</th><th>Tokens</th><th>Cost (USD)</th></tr></thead><tbody>' +
+      costs.map((c, i) => '<tr><td>' + esc(c.id || ('#' + (i + 1))) + (i === costs.length - 1 ? ' <span class="badge b-primary">Current</span>' : '') + '</td><td>' + cnt(c.requests) + '</td><td>' + cnt(c.tokens) + '</td><td>' + usd(c.costUsd) + '</td></tr>').join('') +
+      '</tbody></table>';
+  }
+  if (Array.isArray(b.warnings) && b.warnings.length) {
+    html += '<div class="mut" style="margin-top:8px;">Partial data: ' + esc(b.warnings.join('; ')) + '</div>';
+  }
+  body.innerHTML = html;
+}
+
 function setTab(tab) {
   state.tab = tab;
   $$('#tabs .tab').forEach((b) => {
@@ -2071,6 +2175,7 @@ function setTab(tab) {
     b.tabIndex = on ? 0 : -1;
   });
   $$('.panel').forEach((p) => p.classList.toggle('active', p.id === 'panel-' + tab));
+  if (tab === 'usage') loadBilling(false);
   renderAlerts();
 }
 
@@ -2104,8 +2209,9 @@ function init() {
   $$('#chart-range .seg-btn').forEach((b) => { b.onclick = () => { state.chartRange = b.dataset.range; $$('#chart-range .seg-btn').forEach((x) => x.classList.toggle('active', x === b)); renderUsage(); }; });
   $$('#feed-qf .seg-btn').forEach((b) => { b.onclick = () => { state.feedQF = b.dataset.q; $$('#feed-qf .seg-btn').forEach((x) => x.classList.toggle('active', x === b)); renderActivity(); }; });
   $('#feed-search').oninput = (e) => { state.feedSearch = e.target.value; renderActivity(); };
+  $('#btn-bill-refresh').onclick = () => loadBilling(true);
   loadAll(false);
-  setInterval(() => loadAll(true), 3500);
+  setInterval(() => { loadAll(true); if (state.tab === 'usage') loadBilling(false); }, 3500);
 }
 init();
 </script>
@@ -2125,6 +2231,8 @@ app.api('/api/test', post('/api/v1/providers/test', 35000), 'POST');
 app.api('/api/test-tools', post('/api/v1/providers/test-tools', 45000), 'POST');
 app.api('/api/models', post('/api/v1/providers/models', 25000), 'POST');
 app.api('/api/dcai/refresh', post('/api/v1/dcai/refresh', 30000), 'POST');
+app.api('/api/dcai/billing', () => proxyGateway('/api/v1/dcai/billing', {}, 15000), 'GET');
+app.api('/api/dcai/billing', () => proxyGateway('/api/v1/dcai/billing?force=1', { method: 'POST', body: '{}' }, 15000), 'POST');
 app.api('/api/antigravity/sync', post('/api/v1/antigravity/sync'), 'POST');
 app.api('/api/metrics/reset', post('/api/v1/metrics/reset'), 'POST');
 app.api('/api/breaker/reset', post('/api/v1/breaker/reset'), 'POST');

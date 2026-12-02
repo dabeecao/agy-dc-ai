@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -758,5 +759,74 @@ func TestSyncEndpointsExposeSettingsChanged(t *testing.T) {
 	assertBoolField(rErr, "settingsChanged", false)
 	if msg, _ := rErr["syncError"].(string); msg == "" {
 		t.Fatalf("expected non-empty syncError, got %v", rErr)
+	}
+}
+
+func TestDCAIBillingEndpointCachesAndForces(t *testing.T) {
+	calls := 0
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sk-bill-1234" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/dashboard/billing/subscription":
+			calls++
+			_, _ = io.WriteString(w, `{"plan":{"title":"Pro"},"remaining_spendable_usd":12.5,"window_limit":{"limit_usd":10,"used_usd":4}}`)
+		case "/v1/usage":
+			_, _ = io.WriteString(w, `{"used_today_usd":1,"daily_limit_usd":4,"window_costs":[{"window_id":"w1","cost":250}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	get := func(q string) map[string]any {
+		t.Helper()
+		res, err := http.Get(ts.URL + "/api/v1/dcai/billing" + q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		return out
+	}
+	if out := get(""); out["ok"] != false || out["hasKey"] != false {
+		t.Fatalf("expected no-key response, got %v", out)
+	}
+
+	cfg := store.Get()
+	cfg.Providers[0].BaseURL = mock.URL + "/v1"
+	cfg.Providers[0].APIKey = config.NewSecret("sk-bill-1234")
+	cfg.Server.AllowInsecureLAN = true
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	out := get("")
+	b, _ := out["billing"].(map[string]any)
+	win, _ := b["window"].(map[string]any)
+	costs, _ := b["windowCosts"].([]any)
+	if out["ok"] != true || b["plan"] != "Pro" || win["usedUsd"] != 4.0 || b["dailyRemainingUsd"] != 3.0 || len(costs) != 1 {
+		t.Fatalf("unexpected billing payload: %v", out)
+	}
+	if strings.Contains(fmt.Sprint(out), "sk-bill-1234") {
+		t.Fatal("API key leaked in billing response")
+	}
+	if out := get(""); out["cached"] != true || calls != 1 {
+		t.Fatalf("expected cached response, calls=%d out=%v", calls, out)
+	}
+	if out := get("?force=1"); out["cached"] != false || calls != 2 {
+		t.Fatalf("expected forced refresh, calls=%d out=%v", calls, out)
 	}
 }
