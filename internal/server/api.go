@@ -206,6 +206,8 @@ type providerActionReq struct {
 	AuthType      string            `json:"auth"`
 	APIKey        string            `json:"apiKey"`
 	CustomHeaders map[string]string `json:"customHeaders"`
+	// ModelAPI forces the probe endpoint ("openai-compatible"/"openai-responses"); empty uses config.
+	ModelAPI string `json:"modelApi"`
 }
 
 func isMaskedInput(v string) bool {
@@ -242,7 +244,10 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 	}
 
 	api := config.NormalizeAPIType(req.API)
-	if api != "openai-compatible" {
+	if strings.TrimSpace(req.API) == "" && saved != nil {
+		api = config.NormalizeAPIType(saved.API)
+	}
+	if api != config.APIChat && api != config.APIResponses {
 		return config.ProviderConfig{}, "", fmt.Errorf("unsupported api type %q", req.API)
 	}
 	authType := strings.TrimSpace(req.AuthType)
@@ -421,7 +426,7 @@ func ApplyRefreshedModels(store *config.Store, prov config.ProviderConfig, fetch
 	}
 	p := &cfg.Providers[idx]
 	p.BaseURL = prov.BaseURL
-	p.API = "openai-compatible"
+	p.API = config.NormalizeAPIType(prov.API)
 	if prov.AuthType != "" {
 		p.AuthType = prov.AuthType
 	}
@@ -475,11 +480,44 @@ func dedupeAliases(cfg *config.Config, providerID string) {
 	}
 }
 
-func (s *Server) doProviderProbe(ctx context.Context, prov config.ProviderConfig, payload any) (int, int64, []byte, error) {
-	b, _ := json.Marshal(payload)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, dcai.ChatCompletionsURL(prov.BaseURL), bytes.NewReader(b))
+// probeResult is the parsed outcome of a unary DC AI probe on either endpoint.
+type probeResult struct {
+	status    int
+	latencyMs int64
+	gResp     *protocol.GeminiResponse
+	usage     protocol.UsageSnapshot
+	endpoint  string
+	err       error
+}
+
+// runProbe translates gReq for the model's effective endpoint (chat
+// completions or responses), sends it unary, and converts the reply.
+func (s *Server) runProbe(ctx context.Context, prov config.ProviderConfig, model config.ModelConfig, gReq *protocol.GeminiRequest, effort, apiOverride string) probeResult {
+	api := config.EffectiveAPI(prov, model)
+	if a := config.NormalizeModelAPI(apiOverride); a != "" {
+		api = a
+	}
+	opts := protocol.TranslateOptions{Model: model, EffortOverride: effort}
+	var payload any
+	var err error
+	endpoint := dcai.ChatCompletionsURL(prov.BaseURL)
+	res := probeResult{endpoint: "chat"}
+	if api == config.APIResponses {
+		endpoint = dcai.ResponsesURL(prov.BaseURL)
+		res.endpoint = "responses"
+		payload, err = protocol.GeminiToResponses(gReq, opts)
+	} else {
+		payload, err = protocol.GeminiToOpenAI(gReq, opts)
+	}
 	if err != nil {
-		return 0, 0, nil, err
+		res.err = err
+		return res
+	}
+	b, _ := json.Marshal(payload)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
+	if err != nil {
+		res.err = err
+		return res
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if prov.AuthType == "" {
@@ -489,13 +527,42 @@ func (s *Server) doProviderProbe(ctx context.Context, prov config.ProviderConfig
 
 	start := time.Now()
 	resp, err := s.noRedirectClient().Do(httpReq)
-	latencyMs := time.Since(start).Milliseconds()
+	res.latencyMs = time.Since(start).Milliseconds()
 	if err != nil {
-		return 0, latencyMs, nil, errors.New(redactProviderSecrets(err.Error(), prov))
+		res.err = errors.New(redactProviderSecrets(err.Error(), prov))
+		return res
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	return resp.StatusCode, latencyMs, respBody, nil
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	res.status = resp.StatusCode
+	if resp.StatusCode >= 400 {
+		msg := redactProviderSecrets(strings.TrimSpace(string(body)), prov)
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		res.err = fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+		return res
+	}
+	if api == config.APIResponses {
+		var rResp protocol.ResponsesObject
+		if err := json.Unmarshal(body, &rResp); err != nil {
+			res.err = fmt.Errorf("upstream /responses did not return JSON: %w", err)
+			return res
+		}
+		res.gResp, res.usage, res.err = protocol.ResponsesUnaryToGemini(&rResp, model.ID)
+		return res
+	}
+	var oResp protocol.OpenAIResponse
+	if err := json.Unmarshal(body, &oResp); err != nil {
+		res.err = fmt.Errorf("upstream /chat/completions did not return JSON: %w", err)
+		return res
+	}
+	if err := protocol.ValidateOpenAIUnary(&oResp); err != nil {
+		res.err = err
+		return res
+	}
+	res.gResp, res.usage = protocol.OpenAIUnaryToGemini(&oResp, model.ID)
+	return res
 }
 
 func findModel(prov config.ProviderConfig, modelID string) config.ModelConfig {
@@ -542,52 +609,24 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	if model.Thinking.CanDisable {
 		effort = "none"
 	}
-	oReq, err := protocol.GeminiToOpenAI(gReq, protocol.TranslateOptions{Model: model, EffortOverride: effort})
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-
-	statusCode, latencyMs, respBody, err := s.doProviderProbe(ctx, prov, oReq)
-	if err != nil {
+	res := s.runProbe(ctx, prov, model, gReq, effort, req.ModelAPI)
+	if res.err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": false, "providerId": prov.ID, "modelId": modelID, "latencyMs": latencyMs, "error": err.Error(),
+			"ok": false, "providerId": prov.ID, "modelId": modelID, "endpoint": res.endpoint,
+			"statusCode": res.status, "latencyMs": res.latencyMs, "error": res.err.Error(),
 		})
 		return
-	}
-	if statusCode >= 400 {
-		msg := redactProviderSecrets(strings.TrimSpace(string(respBody)), prov)
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": false, "providerId": prov.ID, "modelId": modelID, "statusCode": statusCode, "latencyMs": latencyMs,
-			"error": fmt.Sprintf("HTTP %d: %s", statusCode, msg),
-		})
-		return
-	}
-
-	var parsed protocol.OpenAIResponse
-	_ = json.Unmarshal(respBody, &parsed)
-	if verr := protocol.ValidateOpenAIUnary(&parsed); verr != nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": false, "providerId": prov.ID, "modelId": modelID, "statusCode": statusCode, "latencyMs": latencyMs, "error": verr.Error(),
-		})
-		return
-	}
-	inTok, outTok := 0, 0
-	if parsed.Usage != nil {
-		inTok, outTok = parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
 		"providerId":   prov.ID,
 		"modelId":      modelID,
-		"statusCode":   statusCode,
-		"latencyMs":    latencyMs,
-		"responseId":   parsed.ID,
-		"inputTokens":  inTok,
-		"outputTokens": outTok,
+		"endpoint":     res.endpoint,
+		"statusCode":   res.status,
+		"latencyMs":    res.latencyMs,
+		"responseId":   res.usage.ResponseID,
+		"inputTokens":  res.usage.InputTokens + res.usage.CacheReadTokens,
+		"outputTokens": res.usage.OutputTokens,
 	})
 }
 
@@ -646,39 +685,15 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 	if model.Thinking.CanDisable {
 		effort = "none"
 	}
-	oReq, err := protocol.GeminiToOpenAI(gReq, protocol.TranslateOptions{Model: model, EffortOverride: effort})
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-
-	statusCode, latencyMs, respBody, err := s.doProviderProbe(ctx, prov, oReq)
-	if err != nil {
+	res := s.runProbe(ctx, prov, model, gReq, effort, req.ModelAPI)
+	if res.err != nil && res.gResp == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": false, "providerId": prov.ID, "modelId": modelID, "latencyMs": latencyMs, "error": err.Error(),
+			"ok": false, "providerId": prov.ID, "modelId": modelID, "endpoint": res.endpoint,
+			"statusCode": res.status, "latencyMs": res.latencyMs, "error": res.err.Error(),
 		})
 		return
 	}
-	if statusCode >= 400 {
-		msg := redactProviderSecrets(strings.TrimSpace(string(respBody)), prov)
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": false, "providerId": prov.ID, "modelId": modelID, "statusCode": statusCode, "latencyMs": latencyMs,
-			"error": fmt.Sprintf("HTTP %d: %s", statusCode, msg),
-		})
-		return
-	}
-
-	var parseErr error
-	var gResp *protocol.GeminiResponse
-	var oResp protocol.OpenAIResponse
-	if json.Unmarshal(respBody, &oResp) == nil {
-		if parseErr = protocol.ValidateOpenAIUnary(&oResp); parseErr == nil {
-			gResp, _ = protocol.OpenAIUnaryToGemini(&oResp, modelID)
-		}
-	}
+	gResp, parseErr, statusCode, latencyMs := res.gResp, res.err, res.status, res.latencyMs
 
 	toolCalled := false
 	toolName := ""
@@ -708,6 +723,7 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 		"ok":         toolCalled,
 		"toolCalled": toolCalled,
 		"toolName":   toolName,
+		"endpoint":   res.endpoint,
 		"providerId": prov.ID,
 		"modelId":    modelID,
 		"statusCode": statusCode,

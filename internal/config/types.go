@@ -72,16 +72,42 @@ func (p ProviderConfig) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// NormalizeAPIType maps provider API dialect aliases to the only supported
-// dialect, "openai-compatible". Unknown values are returned trimmed so
-// ValidateConfig can reject them.
+// Upstream DC AI endpoint dialects.
+const (
+	APIChat      = "openai-compatible" // POST /v1/chat/completions
+	APIResponses = "openai-responses"  // POST /v1/responses
+)
+
+// NormalizeAPIType maps endpoint aliases to APIChat or APIResponses. Unknown
+// values are returned trimmed so ValidateConfig can reject them.
 func NormalizeAPIType(api string) string {
 	switch strings.ToLower(strings.TrimSpace(api)) {
-	case "", "openai", "openai-compatible", "openai-completions", "chat-completions", "dc-ai", "dcai":
-		return "openai-compatible"
+	case "", "openai", "openai-compatible", "openai-completions", "chat-completions", "chat", "completions", "dc-ai", "dcai":
+		return APIChat
+	case "openai-responses", "responses", "response":
+		return APIResponses
 	default:
 		return strings.TrimSpace(api)
 	}
+}
+
+// NormalizeModelAPI is NormalizeAPIType for per-model overrides, where empty
+// (or "default"/"inherit") means "use the provider endpoint".
+func NormalizeModelAPI(api string) string {
+	switch strings.ToLower(strings.TrimSpace(api)) {
+	case "", "default", "inherit", "provider":
+		return ""
+	default:
+		return NormalizeAPIType(api)
+	}
+}
+
+// EffectiveAPI returns the endpoint dialect used for model m on provider p.
+func EffectiveAPI(p ProviderConfig, m ModelConfig) string {
+	if a := NormalizeModelAPI(m.API); a != "" {
+		return a
+	}
+	return NormalizeAPIType(p.API)
 }
 
 // Reasoning request formats understood by the DC AI gateway. They mirror the
@@ -123,6 +149,9 @@ type ModelConfig struct {
 	Roles         []string       `json:"roles,omitempty"`    // Optional: ["orchestrator","executor"]; empty allows both
 	Priority      int            `json:"priority,omitempty"` // Lower = preferred for tie-break
 	Tags          []string       `json:"tags,omitempty"`     // e.g., ["unlimited", "fast"]
+	// API optionally overrides the provider endpoint for this model
+	// ("openai-compatible" or "openai-responses"); empty inherits the provider.
+	API string `json:"api,omitempty"`
 }
 
 // AllowsRole reports whether the model is permitted in the given Orchestrator

@@ -21,11 +21,16 @@
 
    - Responses: streamed `reasoning_content`/`reasoning` → Gemini `thought` parts, tool calls emitted in index order with a base64 placeholder `thoughtSignature`, usage incl. `prompt_tokens_details.cached_tokens` / `prompt_cache_hit_tokens`.
 
+### A2. Endpoint selection (`internal/protocol/responses.go`)
+
+`config.EffectiveAPI(provider, model)` picks `/v1/chat/completions` (`openai-compatible`) or `/v1/responses` (`openai-responses`): a model's `api` override wins, otherwise the provider default. The Responses translator emits `instructions`, `input` items (`message`, `function_call`, `function_call_output`, `input_image`), `reasoning.effort` (+ `summary: "auto"`), and the Claude `thinking`/`output_config` extras; it streams `response.output_text.delta` / `response.reasoning_*` deltas and emits function calls from `response.output_item.done` (falling back to the `response.completed` payload). Probes (`/api/v1/providers/test*`) use the same selection and report `endpoint`.
+
 ### B. DC AI catalog (`internal/dcai/catalog.go`)
 
 - `FetchModels` → `GET {baseUrl}/models` (Bearer), drops non-chat ids (embeddings, TTS/STT, image/video generation).
-- `ToModelConfig` infers, in priority order: gateway metadata (`reasoning`, `vision`, `reasoning_options`, `default_reasoning_effort`, `context_length`, `max_tokens`, `modalities`, `capabilities`) → curated per-family rules ported from dc-ai-copilot (Claude adaptive/manual regexes, Gemini level table, GPT-5.x ladders, DeepSeek/Mistral/GLM/Grok) → keyword heuristics.
-- `MergeModels` keeps user `enabled`, alias, roles, tags, and manual thinking overrides across refreshes.
+- `ToModelConfig` infers, in priority order: gateway metadata (`supports_thinking`, `supports_tools`, `reasoning_options`, `default_reasoning_effort`, `context_length`, `max_output_tokens`, `modalities`, `supported_endpoints`) → dc-ai-copilot's curated per-model table (`getKnownThinkingCapability`) → its vendor ladders (`reasoningLadders.ts`) → keyword heuristics. Models whose `supported_endpoints` exclude chat/responses (image generation) are skipped.
+- The catalog exposes every effort of the ladder as a thinking level (plus `none` when the model can disable thinking), with the model's default effort pre-selected. Variant slots use `MODEL_PLACEHOLDER_M334…M1650`.
+- `MergeModels` keeps user `enabled`, alias, roles, tags and endpoint override across refreshes; reasoning capabilities are re-inferred each refresh.
 
 ### B2. Quota & billing (`internal/dcai/billing.go`, `internal/server/billing.go`)
 

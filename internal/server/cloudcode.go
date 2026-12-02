@@ -354,9 +354,11 @@ func InjectDCAIModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 			}
 		}
 	}
+	// Antigravity's language server defines MODEL_PLACEHOLDER_M0..M1650; the
+	// low range is used by native models, so DC AI variants start at M334.
 	nextSlot := 334
 	allocSlot := func() string {
-		for nextSlot <= 365 {
+		for nextSlot <= 1650 {
 			s := fmt.Sprintf("MODEL_PLACEHOLDER_M%d", nextSlot)
 			nextSlot++
 			if !usedSlots[s] {
@@ -390,9 +392,10 @@ func InjectDCAIModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 			levels := pickDisplayThinkingLevels(m)
 			if useGrouped && m.Reasoning && len(levels) > 1 {
 				var groupLevels []map[string]any
-				var highKey string
+				var defaultKey string
 				var defaultSuffix string
 				var otherKeys []string
+				wantDefault := strings.ToLower(strings.TrimSpace(m.Thinking.DefaultLevel))
 				for _, lvl := range levels {
 					slot := allocSlot()
 					if slot == "" {
@@ -400,12 +403,9 @@ func InjectDCAIModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 					}
 					variantKey := baseKey + "-" + lvl.suffix
 					modelsMap[variantKey] = buildCatalogModelEntry(slot, m, cfg, fmt.Sprintf("%s (%s)", displayName, lvl.display), lvl.suffix, lvl.levelNum)
-					if defaultSuffix == "" {
+					if lvl.suffix == wantDefault || (wantDefault == "" && lvl.suffix == "high") {
+						defaultKey = variantKey
 						defaultSuffix = lvl.suffix
-					}
-					if lvl.suffix == "high" {
-						highKey = variantKey
-						defaultSuffix = "high"
 					} else {
 						otherKeys = append(otherKeys, variantKey)
 					}
@@ -414,9 +414,13 @@ func InjectDCAIModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 						"thinkingDisplayName": lvl.display,
 					})
 				}
-				// Place High first in agentModelSorts so High is selected by default
-				if highKey != "" {
-					addedKeys = append(addedKeys, highKey)
+				// Place the default effort first so the picker selects it by default.
+				if defaultKey == "" && len(otherKeys) > 0 {
+					defaultKey, otherKeys = otherKeys[len(otherKeys)-1], otherKeys[:len(otherKeys)-1]
+					defaultSuffix = groupLevels[len(groupLevels)-1]["thinkingSuffix"].(string)
+				}
+				if defaultKey != "" {
+					addedKeys = append(addedKeys, defaultKey)
 				}
 				addedKeys = append(addedKeys, otherKeys...)
 				if len(groupLevels) > 0 {
@@ -641,28 +645,33 @@ type thinkingLevelSpec struct {
 	levelNum int
 }
 
+// pickDisplayThinkingLevels lists every effort the model supports (plus "none"
+// when thinking can be disabled), in the same order dc-ai-copilot exposes them.
 func pickDisplayThinkingLevels(m config.ModelConfig) []thinkingLevelSpec {
 	if !m.Reasoning || strings.EqualFold(m.Thinking.Mode, "off") {
 		return nil
 	}
-	want := []thinkingLevelSpec{
+	all := []thinkingLevelSpec{
+		{suffix: "none", display: "None", levelNum: 0},
+		{suffix: "minimal", display: "Minimal", levelNum: 1},
 		{suffix: "low", display: "Low", levelNum: 1},
 		{suffix: "medium", display: "Medium", levelNum: 2},
 		{suffix: "high", display: "High", levelNum: 3},
-		{suffix: "xhigh", display: "Extra", levelNum: 4},
-	}
-	if len(m.Thinking.Efforts) == 0 {
-		return []thinkingLevelSpec{
-			{suffix: "low", display: "Low", levelNum: 1},
-			{suffix: "high", display: "High", levelNum: 3},
-		}
+		{suffix: "xhigh", display: "Extra High", levelNum: 4},
+		{suffix: "max", display: "Max", levelNum: 4},
 	}
 	supported := map[string]bool{}
 	for _, e := range m.Thinking.Efforts {
 		supported[strings.ToLower(strings.TrimSpace(e))] = true
 	}
+	if len(supported) == 0 {
+		supported["low"], supported["high"] = true, true
+	}
+	if m.Thinking.CanDisable {
+		supported["none"] = true
+	}
 	var out []thinkingLevelSpec
-	for _, spec := range want {
+	for _, spec := range all {
 		if supported[spec.suffix] {
 			out = append(out, spec)
 		}
@@ -675,6 +684,8 @@ func pickDisplayThinkingLevels(m config.ModelConfig) []thinkingLevelSpec {
 
 func defaultThinkingLevelNum(m config.ModelConfig) int {
 	switch strings.ToLower(m.Thinking.DefaultLevel) {
+	case "none":
+		return 0
 	case "minimal", "low":
 		return 1
 	case "medium":

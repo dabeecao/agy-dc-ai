@@ -496,3 +496,29 @@ func TestUnlockOrchestratorPlaceholderInjection(t *testing.T) {
 		t.Fatalf("expected DCAI-first roles when enabled, got orch=%s exec=%s", orch, exec)
 	}
 }
+
+func TestCatalogExposesEveryThinkingLevel(t *testing.T) {
+	doc := map[string]any{"models": map[string]any{}, "groupedModels": map[string]any{"gemini-4-neon": map[string]any{}}}
+	cfg := config.DefaultConfig()
+	cfg.Providers = []config.ProviderConfig{{ID: "dc-ai", Enabled: true, Models: []config.ModelConfig{{
+		ID: "deepseek-v4.1-flash", Alias: "deepseek-v4.1-flash", Name: "DeepSeek V4.1 Flash", Enabled: true, Reasoning: true,
+		Thinking: config.ThinkingConfig{Mode: "enabled", Efforts: []string{"low", "high", "max"}, DefaultLevel: "high", CanDisable: true},
+	}}}}
+	InjectDCAIModelsIntoCatalog(doc, cfg)
+	g := doc["groupedModels"].(map[string]any)["dcai/deepseek-v4.1-flash"].(map[string]any)
+	var got []string
+	for _, l := range g["supportedThinkingLevels"].([]map[string]any) {
+		got = append(got, l["thinkingSuffix"].(string))
+	}
+	if strings.Join(got, ",") != "none,low,high,max" || g["defaultThinkingSuffix"] != "high" {
+		t.Fatalf("levels=%v default=%v", got, g["defaultThinkingSuffix"])
+	}
+	models := doc["models"].(map[string]any)
+	if e, ok := models["dcai/deepseek-v4.1-flash-max"].(map[string]any); !ok || e["modelUrl"] != "gemini-api://deepseek-v4.1-flash@max" {
+		t.Fatalf("missing max variant: %v", models["dcai/deepseek-v4.1-flash-max"])
+	}
+	first := doc["agentModelSorts"].([]any)[0].(map[string]any)["groups"].([]any)[0].(map[string]any)["modelIds"].([]any)[0]
+	if first != "dcai/deepseek-v4.1-flash-high" {
+		t.Fatalf("default effort should be listed first, got %v", first)
+	}
+}

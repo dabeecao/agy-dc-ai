@@ -39,7 +39,9 @@ func TestToModelConfigInfersCapabilities(t *testing.T) {
 		{"deepseek-v4-flash", true, config.ReasoningFormatThinking, []string{"low", "high", "max"}, "high", true, false},
 		{"mistral-small-latest", true, config.ReasoningFormatEffort, []string{"high"}, "high", true, true},
 		{"gemini-3.6-flash", true, config.ReasoningFormatThinking, []string{"minimal", "low", "medium", "high"}, "medium", false, true},
-		{"gpt-5.6-luna", true, config.ReasoningFormatThinking, []string{"low", "medium", "high", "xhigh", "max"}, "medium", false, true},
+		{"gpt-5.6-luna", true, config.ReasoningFormatThinking, []string{"low", "medium", "high", "xhigh", "max"}, "medium", true, true},
+		{"deepseek-v4.1-flash", true, config.ReasoningFormatThinking, []string{"low", "high", "max"}, "low", true, true},
+		{"glm-5.3-flash", true, config.ReasoningFormatThinking, []string{"low", "high", "max"}, "low", false, true},
 		{"gpt-4o", false, "", nil, "", false, true},
 	}
 	for _, tc := range cases {
@@ -71,6 +73,21 @@ func TestToModelConfigPrefersGatewayMetadata(t *testing.T) {
 	}
 	if !reflect.DeepEqual(m.Thinking.Efforts, []string{"low", "high"}) || m.Thinking.DefaultLevel != "low" || !m.Thinking.CanDisable {
 		t.Fatalf("unexpected thinking: %+v", m.Thinking)
+	}
+}
+
+func TestGatewayMetadataFlags(t *testing.T) {
+	f, tr := false, true
+	items, _ := ParseModelList([]byte(`{"data":[{"id":"gpt-image-2.6","supported_endpoints":["/v1/images/generations"]},{"id":"dc-ai-model","supports_thinking":false},{"id":"x-chat","supported_endpoints":["/v1/chat/completions","/v1/responses"]}]}`))
+	if len(items) != 2 || items[0].ID != "dc-ai-model" || items[1].ID != "x-chat" {
+		t.Fatalf("image-only models must be dropped: %+v", items)
+	}
+	if ToModelConfig(ModelItem{ID: "gpt-6-luna", SupportsThinking: &f}).Reasoning {
+		t.Fatal("supports_thinking=false must win over keyword heuristics")
+	}
+	m := ToModelConfig(ModelItem{ID: "agnes-3.0-flash", SupportsThinking: &tr, SupportsTools: &f, MaxOutputTokens: 4096})
+	if !m.Reasoning || m.SupportsTools || m.MaxTokens != 4096 {
+		t.Fatalf("gateway flags not honored: %+v", m)
 	}
 }
 

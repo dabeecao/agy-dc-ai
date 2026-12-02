@@ -9,7 +9,8 @@ import (
 )
 
 var allowedAPITypes = map[string]bool{
-	"openai-compatible": true,
+	APIChat:      true,
+	APIResponses: true,
 }
 
 var allowedAuthTypes = map[string]bool{
@@ -56,7 +57,7 @@ func ValidateConfig(cfg *Config) error {
 
 		p.API = NormalizeAPIType(p.API)
 		if !allowedAPITypes[p.API] {
-			return fmt.Errorf("provider %q: unsupported api type %q (only openai-compatible is supported)", p.ID, p.API)
+			return fmt.Errorf("provider %q: unsupported api type %q (use openai-compatible or openai-responses)", p.ID, p.API)
 		}
 		if p.AuthType == "" {
 			p.AuthType = "bearer"
@@ -101,6 +102,10 @@ func ValidateConfig(cfg *Config) error {
 			}
 			if m.DefaultMaxOut > m.MaxTokens {
 				m.DefaultMaxOut = m.MaxTokens
+			}
+			m.API = NormalizeModelAPI(m.API)
+			if m.API != "" && !allowedAPITypes[m.API] {
+				return fmt.Errorf("provider %q model %q: unsupported api %q", p.ID, m.ID, m.API)
 			}
 			m.Thinking.Format = strings.TrimSpace(m.Thinking.Format)
 			if !allowedReasoningFormats[m.Thinking.Format] {

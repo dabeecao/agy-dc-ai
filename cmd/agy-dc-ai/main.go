@@ -23,7 +23,7 @@ import (
 	"agy-dc-ai/internal/telemetry"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -86,8 +86,9 @@ func printUsage() {
 	fmt.Printf(`agy-dc-ai v%s — DC AI models inside Google Antigravity (App 2.0 / IDE / CLI)
 
 Usage:
-  agy-dc-ai login [--api-key-env DC_AI_API_KEY] [--base-url URL]   Save DC AI key, fetch models, sync Antigravity
+  agy-dc-ai login [--api-key-env DC_AI_API_KEY] [--api chat|responses]  Save DC AI key, fetch models, sync Antigravity
   agy-dc-ai models [list|refresh|enable|disable] [ids...|all]      Manage DC AI models
+  agy-dc-ai models endpoint <chat|responses|default> [ids...]      Default endpoint (no ids) or per-model override
   agy-dc-ai usage [--json]                                         Show DC AI quota, balance & recent costs
   agy-dc-ai test [--model id]                                      Probe a DC AI model via the gateway
   agy-dc-ai test-tools [--model id]                                Verify tool calling for a DC AI model

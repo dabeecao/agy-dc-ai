@@ -28,6 +28,7 @@ func cmdLogin(args []string) error {
 	apiKeyFlag := fs.String("api-key", "", "DC AI API key literal (prefer --api-key-env or the interactive prompt)")
 	apiKeyEnv := fs.String("api-key-env", "", "Environment variable holding the DC AI API key (e.g. DC_AI_API_KEY)")
 	baseURL := fs.String("base-url", "", "DC AI base URL (default "+config.DefaultBaseURL+")")
+	apiFlag := fs.String("api", "", "Default endpoint: chat (/v1/chat/completions) or responses (/v1/responses)")
 	enableNew := fs.Bool("enable-all", true, "Enable every fetched model (false: add them disabled)")
 	syncFlag := fs.Bool("sync", true, "Apply Antigravity sync after saving")
 	jsonOut := fs.Bool("json", false, "Emit JSON output")
@@ -45,6 +46,13 @@ func cmdLogin(args []string) error {
 	prov := dcaiProvider(store.Get())
 	if strings.TrimSpace(*baseURL) != "" {
 		prov.BaseURL = strings.TrimSpace(*baseURL)
+	}
+	if strings.TrimSpace(*apiFlag) != "" {
+		api := config.NormalizeAPIType(*apiFlag)
+		if api != config.APIChat && api != config.APIResponses {
+			return fmt.Errorf("--api must be chat or responses (got %q)", *apiFlag)
+		}
+		prov.API = api
 	}
 	if err := config.ValidateUpstreamURL(prov.BaseURL, store.Get().Server.AllowInsecureLAN); err != nil {
 		return err
@@ -84,6 +92,11 @@ func cmdModels(args []string) error {
 			return errors.New("no DC AI API key saved yet; run `agy-dc-ai login` first")
 		}
 		return refreshAndReport(store, prov, *enableNew, *syncFlag, *jsonOut)
+	case "endpoint", "api":
+		if len(positional) == 0 {
+			return errors.New("usage: agy-dc-ai models endpoint <chat|responses|default> [model-id|alias ...]  (no ids = provider default)")
+		}
+		return setEndpoint(store, positional[0], positional[1:])
 	case "enable", "disable":
 		ids := positional
 		if len(ids) == 0 {
@@ -91,7 +104,7 @@ func cmdModels(args []string) error {
 		}
 		return toggleModels(store, ids, sub == "enable", *syncFlag)
 	default:
-		return fmt.Errorf("unknown subcommand %q (use list | refresh | enable | disable)", sub)
+		return fmt.Errorf("unknown subcommand %q (use list | refresh | enable | disable | endpoint)", sub)
 	}
 }
 
@@ -108,6 +121,66 @@ func parseInterspersed(fs *flag.FlagSet, args []string) []string {
 		positional = append(positional, args[0])
 		args = args[1:]
 	}
+}
+
+func endpointLabel(api string) string {
+	switch config.NormalizeModelAPI(api) {
+	case config.APIResponses:
+		return "responses"
+	case config.APIChat:
+		return "chat"
+	default:
+		return "default"
+	}
+}
+
+// setEndpoint sets the provider default endpoint (no ids) or per-model overrides.
+func setEndpoint(store *config.Store, value string, ids []string) error {
+	api := config.NormalizeModelAPI(value)
+	if api != "" && api != config.APIChat && api != config.APIResponses {
+		return fmt.Errorf("endpoint must be chat, responses or default (got %q)", value)
+	}
+	cfg := store.Get()
+	changed := 0
+	for i := range cfg.Providers {
+		p := &cfg.Providers[i]
+		if p.ID != config.DefaultProviderID {
+			continue
+		}
+		if len(ids) == 0 {
+			if api == "" {
+				api = config.APIChat
+			}
+			p.API = api
+			changed++
+			break
+		}
+		want := map[string]bool{}
+		for _, id := range ids {
+			want[strings.ToLower(strings.TrimPrefix(id, cfg.Antigravity.ModelPrefix))] = true
+		}
+		all := len(ids) == 1 && strings.EqualFold(ids[0], "all")
+		for j := range p.Models {
+			m := &p.Models[j]
+			if all || want[strings.ToLower(m.ID)] || want[strings.ToLower(m.Alias)] {
+				m.API = api
+				changed++
+			}
+		}
+	}
+	if changed == 0 {
+		return errors.New("no matching models (see `agy-dc-ai models list`)")
+	}
+	if err := store.Save(cfg); err != nil {
+		return err
+	}
+	pushConfigToRunningGateway(store.Get())
+	if len(ids) == 0 {
+		fmt.Printf("✓ Default DC AI endpoint: %s\n", endpointLabel(api))
+	} else {
+		fmt.Printf("✓ Set endpoint %s for %d model(s)\n", endpointLabel(api), changed)
+	}
+	return nil
 }
 
 func dcaiProvider(cfg config.Config) config.ProviderConfig {
@@ -207,7 +280,8 @@ func printModels(cfg config.Config, jsonOut bool) error {
 		return nil
 	}
 	prefix := cfg.Antigravity.ModelPrefix
-	fmt.Printf("%-3s %-40s %-9s %-34s %s\n", "ON", "ANTIGRAVITY ID", "INPUTS", "REASONING", "CONTEXT")
+	fmt.Printf("Default endpoint: %s\n", endpointLabel(p.API))
+	fmt.Printf("%-3s %-40s %-10s %-10s %-44s %s\n", "ON", "ANTIGRAVITY ID", "INPUTS", "ENDPOINT", "REASONING", "CONTEXT")
 	for _, m := range p.Models {
 		on := " "
 		if m.Enabled {
@@ -215,9 +289,17 @@ func printModels(cfg config.Config, jsonOut bool) error {
 		}
 		reason := "-"
 		if m.Reasoning {
-			reason = fmt.Sprintf("%s (default %s, %s)", strings.Join(m.Thinking.Efforts, "/"), m.Thinking.DefaultLevel, m.Thinking.Format)
+			efforts := m.Thinking.Efforts
+			if m.Thinking.CanDisable {
+				efforts = append([]string{"none"}, efforts...)
+			}
+			reason = fmt.Sprintf("%s (default %s)", strings.Join(efforts, "/"), m.Thinking.DefaultLevel)
 		}
-		fmt.Printf("%-3s %-40s %-9s %-34s %d\n", on, prefix+m.Alias, strings.Join(m.Inputs, "+"), reason, m.ContextWindow)
+		ep := endpointLabel(config.EffectiveAPI(p, m))
+		if m.API == "" {
+			ep += "*"
+		}
+		fmt.Printf("%-3s %-40s %-10s %-10s %-44s %d\n", on, prefix+m.Alias, strings.Join(m.Inputs, "+"), ep, reason, m.ContextWindow)
 	}
 	return nil
 }

@@ -225,6 +225,15 @@ func TestStoreLoadValidatesAndCustomHeadersMasked(t *testing.T) {
 	if got := NormalizeAPIType("dc-ai"); got != "openai-compatible" {
 		t.Fatalf("expected dc-ai -> openai-compatible, got %q", got)
 	}
+	if got := NormalizeAPIType("responses"); got != APIResponses {
+		t.Fatalf("expected responses -> openai-responses, got %q", got)
+	}
+	if got := EffectiveAPI(ProviderConfig{API: APIChat}, ModelConfig{API: "responses"}); got != APIResponses {
+		t.Fatalf("model override should win, got %q", got)
+	}
+	if got := EffectiveAPI(ProviderConfig{API: APIResponses}, ModelConfig{API: "default"}); got != APIResponses {
+		t.Fatalf("empty model api should inherit provider, got %q", got)
+	}
 	if got := NormalizeAPIType("anthropic-messages"); got != "anthropic-messages" {
 		t.Fatalf("expected unsupported dialect to pass through for validation, got %q", got)
 	}

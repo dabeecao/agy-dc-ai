@@ -273,20 +273,29 @@ func (s *Server) executeOpenAITarget(
 	isStream bool,
 	wantSSE bool,
 ) (int, int64, protocol.UsageSnapshot, error) {
-	oReq, err := protocol.GeminiToOpenAI(gReq, protocol.TranslateOptions{
+	useResponses := config.EffectiveAPI(target.Provider, target.Model) == config.APIResponses
+	topts := protocol.TranslateOptions{
 		Model:          target.Model,
 		Stream:         isStream,
 		EffortOverride: target.EffortOverride,
-	})
+	}
+	var upstreamReq any
+	var err error
+	endpoint := dcai.ChatCompletionsURL(target.Provider.BaseURL)
+	if useResponses {
+		endpoint = dcai.ResponsesURL(target.Provider.BaseURL)
+		upstreamReq, err = protocol.GeminiToResponses(gReq, topts)
+	} else {
+		upstreamReq, err = protocol.GeminiToOpenAI(gReq, topts)
+	}
 	if err != nil {
 		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
 	}
-	payload, err := json.Marshal(oReq)
+	payload, err := json.Marshal(upstreamReq)
 	if err != nil {
 		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, err
 	}
 
-	endpoint := dcai.ChatCompletionsURL(target.Provider.BaseURL)
 	reqStart := time.Now()
 	retries := max(0, cfg.Guardrails.MaxRetries)
 
@@ -340,6 +349,21 @@ func (s *Server) executeOpenAITarget(
 		return resp.StatusCode, 0, protocol.UsageSnapshot{}, fmt.Errorf("upstream %s HTTP %d: %s", target.Provider.ID, resp.StatusCode, msg)
 	}
 
+	if !isStream && useResponses {
+		ttft := time.Since(reqStart).Milliseconds()
+		var rResp protocol.ResponsesObject
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&rResp); err != nil {
+			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode responses unary response: %w", err)
+		}
+		gResp, usage, err := protocol.ResponsesUnaryToGemini(&rResp, target.Ref)
+		if err != nil {
+			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
+		}
+		setRouteHeaders(w, target, useResponses)
+		writeJSON(w, http.StatusOK, gResp)
+		return http.StatusOK, ttft, usage, nil
+	}
+
 	if !isStream {
 		ttft := time.Since(reqStart).Milliseconds()
 		var oResp protocol.OpenAIResponse
@@ -350,16 +374,29 @@ func (s *Server) executeOpenAITarget(
 			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
 		}
 		gResp, usage := protocol.OpenAIUnaryToGemini(&oResp, target.Ref)
-		w.Header().Set("X-DCAI-Provider", target.Provider.ID)
-		w.Header().Set("X-DCAI-Model", target.Model.ID)
-		w.Header().Set("X-DCAI-Route", target.Reason)
+		setRouteHeaders(w, target, useResponses)
 		writeJSON(w, http.StatusOK, gResp)
 		return http.StatusOK, ttft, usage, nil
 	}
 
+	setRouteHeaders(w, target, useResponses)
 	return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
+		if useResponses {
+			return protocol.StreamResponsesToGemini(resp.Body, target.Ref, emit)
+		}
 		return protocol.StreamOpenAIToGemini(resp.Body, target.Ref, emit)
 	})
+}
+
+func setRouteHeaders(w http.ResponseWriter, target router.ResolvedTarget, useResponses bool) {
+	w.Header().Set("X-DCAI-Provider", target.Provider.ID)
+	w.Header().Set("X-DCAI-Model", target.Model.ID)
+	w.Header().Set("X-DCAI-Route", target.Reason)
+	if useResponses {
+		w.Header().Set("X-DCAI-Endpoint", "responses")
+	} else {
+		w.Header().Set("X-DCAI-Endpoint", "chat")
+	}
 }
 
 func (s *Server) writeGeminiStreamResponse(

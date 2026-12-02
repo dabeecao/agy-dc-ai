@@ -21,7 +21,9 @@ Dùng các model của **[DC AI](https://dc-ai.dabeecao.org)** (`https://dc-ai.d
   | Mistral reasoning | `reasoning_effort` |
   | DeepSeek, GPT, Gemini, Grok, GLM, khác | `thinking: {type: "enabled"/"disabled"}` + `reasoning_effort` |
   Mức effort được kẹp theo thang model hỗ trợ; chỉ gửi "tắt" cho model thật sự tắt được thinking.
-- **Dịch chuẩn Antigravity:** Gemini wire ⇄ OpenAI Chat Completions, có streaming, tool call, ảnh, `reasoning_content` hiển thị như thought và được replay ở lượt tool call, thống kê cache.
+- **Chọn Chat Completions hoặc Responses:** đặt endpoint mặc định (`/v1/chat/completions` hoặc `/v1/responses`) ở **Studio → Account**, ghi đè theo từng model ở tab Models (hoặc `agy-dc-ai models endpoint …`).
+- **Đủ mọi mức suy luận trong picker:** hiển thị toàn bộ thang mức của từng model theo dc-ai-copilot, gồm `None` cho model tắt được thinking và `Max` (vd. DeepSeek: None · Low · High · Max); mức mặc định của model được chọn sẵn.
+- **Dịch chuẩn Antigravity:** Gemini wire ⇄ OpenAI Chat Completions / Responses, có streaming, tool call, ảnh, `reasoning_content` hiển thị như thought và được replay ở lượt tool call, thống kê cache.
 - **Định tuyến thông minh:** model chỉ-text (vd. DeepSeek) có thể tự chuyển request có ảnh sang model vision; tác vụ nền (tạo tiêu đề, `/compact`) đi qua model nhanh ở effort thấp; fallback tự động khi 429/5xx kèm circuit breaker.
 - **Bảng hạn mức & chi phí giống dc-ai-copilot:** chu kỳ hiện tại (đã dùng / giới hạn / còn lại, đếm ngược reset), hạn mức hôm nay và tỉ lệ dùng, số dư khả dụng, gói/giới hạn, bảng chi phí các chu kỳ gần đây — lấy từ DC AI gateway (`/v1/dashboard/billing/subscription`, `/v1/usage` và các đường dẫn dự phòng). Thiếu dữ liệu sẽ hiện "—", không bịa số 0. Có trong tab **Usage** của Studio, lệnh `agy-dc-ai usage` và MCP tool `dcai_billing`.
 - **DC AI Studio** (Models · Account · Usage · Activity · Settings) theo theme Antigravity, cùng các MCP tool chỉ-đọc (`dcai_status`, `dcai_stats`, `dcai_billing`, `dcai_routes`).
@@ -47,6 +49,8 @@ agy-dc-ai models list
 agy-dc-ai models refresh        # cập nhật khi DC AI thêm model mới
 agy-dc-ai models disable gemini-3.6-flash
 agy-dc-ai usage                 # hạn mức, số dư, chi phí các chu kỳ gần đây
+agy-dc-ai models endpoint responses                 # endpoint mặc định → /v1/responses
+agy-dc-ai models endpoint chat deepseek-v4.1-flash  # ghi đè cho một model
 agy-dc-ai test --model claude-sonnet-4-6
 agy-dc-ai doctor
 ```

@@ -1416,12 +1416,20 @@ const HTML = `<!DOCTYPE html>
       <div class="card">
         <div class="ch"><span class="ch-title" id="account-heading" tabindex="-1">DC AI account</span><span id="acct-badge"></span></div>
         <div class="mut dc-hero" style="margin-bottom:10px;">
-          <span>OpenAI-compatible endpoint used for every model. Get an API key at <a href="https://dc-ai.dabeecao.org" target="_blank" rel="noopener">dc-ai.dabeecao.org</a>.</span>
+          <span>DC AI gateway (OpenAI-compatible: Chat Completions or Responses). Get an API key at <a href="https://dc-ai.dabeecao.org" target="_blank" rel="noopener">dc-ai.dabeecao.org</a>.</span>
           <span>The key is stored only in the local 0600 vault and never shown again.</span>
         </div>
         <div class="grid-1">
           <div class="field"><label for="acct-url">Base URL</label><input type="text" id="acct-url" placeholder="https://dc-ai.dabeecao.org/v1" autocomplete="off" /></div>
           <div class="field"><label for="acct-key">API key</label><input type="password" id="acct-key" placeholder="sk-…" autocomplete="off" /></div>
+          <div class="field">
+            <label for="acct-api">Default endpoint</label>
+            <select id="acct-api">
+              <option value="openai-compatible">Chat Completions (/v1/chat/completions)</option>
+              <option value="openai-responses">Responses (/v1/responses)</option>
+            </select>
+            <div class="mut" style="margin-top:4px;">Used by every model unless overridden per model in the Models tab. Changes apply immediately.</div>
+          </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
           <button type="button" class="btn btn-primary btn-sm" id="btn-acct-connect">Save key &amp; load models</button>
@@ -1756,7 +1764,7 @@ function renderAlerts() {
 function effortBadges(m) {
   if (!m.reasoning) return '';
   const t = m.thinking || {};
-  const effs = (t.efforts || []).map((e) => '<span class="badge ' + (e === t.defaultLevel ? 'b-primary' : 'b-gray') + '">' + esc(e) + '</span>').join('');
+  const effs = (t.canDisable ? ['none'] : []).concat(t.efforts || []).map((e) => '<span class="badge ' + (e === t.defaultLevel ? 'b-primary' : 'b-gray') + '">' + esc(e) + '</span>').join('');
   return '<span class="dc-efforts" title="Reasoning efforts (' + esc(t.format || 'thinking') + ')">' + effs + '</span>';
 }
 
@@ -1788,11 +1796,36 @@ function renderCatalog() {
       effortBadges(m) +
       (pending ? '<span class="badge b-warn">Pending</span>' : '') + testBadge +
       '<span class="spacer"></span>' +
+      '<select class="cat-api" data-m="' + esc(m.id) + '" aria-label="Endpoint for ' + esc(m.name || m.id) + '" title="Endpoint" style="width:auto;min-width:0;padding:2px 6px;font-size:var(--text-2xs);">' +
+        '<option value=""' + (!m.api ? ' selected' : '') + '>Default (' + (p.api === 'openai-responses' ? 'Responses' : 'Chat') + ')</option>' +
+        '<option value="openai-compatible"' + (m.api === 'openai-compatible' ? ' selected' : '') + '>Chat</option>' +
+        '<option value="openai-responses"' + (m.api === 'openai-responses' ? ' selected' : '') + '>Responses</option>' +
+      '</select>' +
       '<button type="button" class="ghost-btn sm cat-test" data-m="' + esc(m.id) + '">Test</button>' +
     '</div>';
   }).join('') + '</div>';
   host.querySelectorAll('.cat-en').forEach((el) => { el.onchange = () => toggleModel(el.dataset.m, el.checked, el); });
   host.querySelectorAll('.cat-test').forEach((b) => { b.onclick = () => runProbe(b.dataset.m, b); });
+  host.querySelectorAll('.cat-api').forEach((el) => { el.onchange = () => setModelAPI(el.dataset.m, el.value, el); });
+}
+
+async function setModelAPI(mid, api, el) {
+  const m = provider()?.models.find((x) => x.id === mid);
+  if (!m) return;
+  const prev = m.api || '';
+  m.api = api;
+  el.disabled = true;
+  try { await saveConfig(); toast((m.name || m.id) + ' → ' + (api ? (api === 'openai-responses' ? 'Responses' : 'Chat Completions') : 'default endpoint')); }
+  catch (e) { m.api = prev; toast(e.message, 'err'); renderCatalog(); }
+}
+
+async function setProviderAPI(api) {
+  const p = provider();
+  if (!p || p.api === api) return;
+  const prev = p.api;
+  p.api = api;
+  try { await saveConfig(); toast('Default endpoint: ' + (api === 'openai-responses' ? 'Responses' : 'Chat Completions')); }
+  catch (e) { p.api = prev; $('#acct-api').value = prev || 'openai-compatible'; toast(e.message, 'err'); }
 }
 
 async function toggleModel(mid, enabled, el) {
@@ -1819,7 +1852,7 @@ async function runProbe(mid, btn) {
   try {
     const r = await api('/api/test', 'POST', { providerId: PROVIDER_ID, modelId: mid });
     state.modelTest[mid] = { ok: !!r.ok, ms: r.latencyMs, err: r.error || '' };
-    toast(r.ok ? (mid + ' OK (' + r.latencyMs + 'ms)') : (mid + ': ' + r.error), r.ok ? 'ok' : 'err');
+    toast(r.ok ? (mid + ' OK via ' + (r.endpoint || 'chat') + ' (' + r.latencyMs + 'ms)') : (mid + ' [' + (r.endpoint || 'chat') + ']: ' + r.error), r.ok ? 'ok' : 'err');
   } catch (e) { state.modelTest[mid] = { ok: false, err: e.message }; toast(e.message, 'err'); }
   finally { btn.disabled = false; btn.textContent = old; renderCatalog(); }
 }
@@ -1829,6 +1862,7 @@ function renderAccount(background) {
   const urlEl = $('#acct-url');
   if (!background || document.activeElement !== urlEl) urlEl.value = p?.baseUrl || DEFAULT_BASE;
   $('#acct-key').placeholder = p?.apiKey ? ('Saved: ' + p.apiKey + ' (leave blank to keep)') : 'sk-…';
+  if (document.activeElement !== $('#acct-api')) $('#acct-api').value = p?.api === 'openai-responses' ? 'openai-responses' : 'openai-compatible';
   const hdr = $('#acct-headers');
   if (document.activeElement !== hdr && !background) {
     hdr.value = Object.entries(p?.customHeaders || {}).map(([k, v]) => k + ': ' + v).join('\\n');
@@ -1852,7 +1886,7 @@ function accountPayload() {
   return {
     providerId: PROVIDER_ID,
     baseUrl: $('#acct-url').value.trim() || DEFAULT_BASE,
-    api: 'openai-compatible',
+    api: $('#acct-api').value || 'openai-compatible',
     auth: 'bearer',
     apiKey: $('#acct-key').value.trim(),
     customHeaders: parseHeaders(),
@@ -1892,7 +1926,7 @@ async function testAccount(path, label) {
     body.modelId = (d.models || [])[0]?.id || '';
   }
   const r = await api(path, 'POST', body);
-  $('#acct-result').textContent = r.ok ? (label + ' OK with ' + r.modelId + ' (' + r.latencyMs + 'ms)') : (label + ' failed: ' + r.error);
+  $('#acct-result').textContent = r.ok ? (label + ' OK with ' + r.modelId + ' via ' + (r.endpoint || 'chat') + ' (' + r.latencyMs + 'ms)') : (label + ' failed [' + (r.endpoint || 'chat') + ']: ' + r.error);
   toast($('#acct-result').textContent, r.ok ? 'ok' : 'err');
 }
 
@@ -2198,6 +2232,7 @@ function init() {
   $('#btn-acct-tools').onclick = withBusy($('#btn-acct-tools'), 'Testing…', () => testAccount('/api/test-tools', 'Tool calling'));
   $('#btn-acct-disable').onclick = withBusy($('#btn-acct-disable'), 'Saving…', disableAccount);
   $('#acct-headers').oninput = () => setDirty(true);
+  $('#acct-api').onchange = () => { if (provider()?.apiKey) withBusy(null, '', () => setProviderAPI($('#acct-api').value))(); };
   $$('#panel-settings .cfg').forEach((el) => { el.addEventListener('change', () => setDirty(true)); el.addEventListener('input', () => setDirty(true)); });
   const doSave = withBusy($('#btn-save'), 'Saving…', async () => { collectSettings(); await saveConfig(); toast('Saved & applied'); });
   $('#btn-save').onclick = doSave;

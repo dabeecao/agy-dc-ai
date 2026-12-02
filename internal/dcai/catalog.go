@@ -27,7 +27,12 @@ type ModelItem struct {
 	OwnedBy                string         `json:"owned_by,omitempty"`
 	ContextLength          int            `json:"context_length,omitempty"`
 	MaxTokens              int            `json:"max_tokens,omitempty"`
+	MaxOutputTokens        int            `json:"max_output_tokens,omitempty"`
 	Reasoning              *bool          `json:"reasoning,omitempty"`
+	Thinking               *bool          `json:"thinking,omitempty"`
+	SupportsThinking       *bool          `json:"supports_thinking,omitempty"`
+	SupportsTools          *bool          `json:"supports_tools,omitempty"`
+	SupportedEndpoints     []string       `json:"supported_endpoints,omitempty"`
 	Vision                 *bool          `json:"vision,omitempty"`
 	SupportsVision         *bool          `json:"supports_vision,omitempty"`
 	ReasoningOptions       []string       `json:"reasoning_options,omitempty"`
@@ -77,6 +82,24 @@ func ChatCompletionsURL(baseURL string) string {
 		return b + "/chat/completions"
 	default:
 		return b + "/v1/chat/completions"
+	}
+}
+
+// ResponsesURL returns the `/responses` URL for a DC AI base URL.
+func ResponsesURL(baseURL string) string {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if b == "" {
+		b = config.DefaultBaseURL
+	}
+	switch {
+	case strings.HasSuffix(b, "/responses"):
+		return b
+	case strings.HasSuffix(b, "/chat/completions"):
+		return strings.TrimSuffix(b, "/chat/completions") + "/responses"
+	case HasVersionSuffix(b):
+		return b + "/responses"
+	default:
+		return b + "/v1/responses"
 	}
 }
 
@@ -131,7 +154,7 @@ func ParseModelList(body []byte) ([]ModelItem, error) {
 	out := make([]ModelItem, 0, len(parsed.Data)+len(parsed.Models))
 	for _, it := range append(parsed.Data, parsed.Models...) {
 		it.ID = strings.TrimSpace(it.ID)
-		if it.ID == "" || seen[it.ID] || !IsChatModel(it.ID) {
+		if it.ID == "" || seen[it.ID] || !IsChatModel(it.ID) || !servesChat(it.SupportedEndpoints) {
 			continue
 		}
 		seen[it.ID] = true
@@ -146,6 +169,20 @@ var nonChatKeywords = []string{
 	"embed", "bge", "rerank", "vector", "moderation",
 	"image", "dall-e", "dalle", "flux", "midjourney", "stable-diffusion", "sdxl",
 	"imagen", "diffusion", "kolors", "cogview", "img-gen", "veo", "sora",
+}
+
+// servesChat reports whether a model advertising supported_endpoints can be
+// used for chat (DC AI lists image models as /v1/images/* only).
+func servesChat(endpoints []string) bool {
+	if len(endpoints) == 0 {
+		return true
+	}
+	for _, e := range endpoints {
+		if strings.Contains(e, "chat/completions") || strings.HasSuffix(strings.TrimRight(e, "/"), "/responses") {
+			return true
+		}
+	}
+	return false
 }
 
 // IsChatModel filters out TTS, embedding, and image-generation models.
@@ -346,8 +383,10 @@ var reasoningKeywords = []string{
 
 // IsReasoningModel reports whether a model supports a reasoning effort control.
 func IsReasoningModel(it ModelItem) bool {
-	if it.Reasoning != nil {
-		return *it.Reasoning
+	for _, b := range []*bool{it.Reasoning, it.Thinking, it.SupportsThinking} {
+		if b != nil {
+			return *b
+		}
 	}
 	if len(it.ReasoningOptions) > 0 || len(it.ReasoningEfforts) > 0 {
 		return true
@@ -459,7 +498,9 @@ func ToModelConfig(it ModelItem) config.ModelConfig {
 	if it.ContextLength > 0 {
 		ctxWin = it.ContextLength
 	}
-	if it.MaxTokens > 0 {
+	if it.MaxOutputTokens > 0 {
+		maxOut = it.MaxOutputTokens
+	} else if it.MaxTokens > 0 {
 		maxOut = it.MaxTokens
 	}
 	if maxOut > ctxWin {
@@ -478,32 +519,17 @@ func ToModelConfig(it ModelItem) config.ModelConfig {
 		ContextWindow: ctxWin,
 		MaxTokens:     maxOut,
 		DefaultMaxOut: min(32768, maxOut),
-		SupportsTools: true,
+		SupportsTools: it.SupportsTools == nil || *it.SupportsTools,
 	}
 	if IsReasoningModel(it) {
-		efforts := FilterEfforts(append(append([]string{}, it.ReasoningOptions...), it.ReasoningEfforts...))
-		if len(efforts) == 0 {
-			efforts = VendorEfforts(it.ID)
-		}
-		def := strings.ToLower(strings.TrimSpace(it.DefaultReasoningEffort))
-		if !contains(efforts, def) {
-			family := ModelFamily(it.ID)
-			switch {
-			case contains(efforts, "high") && family != "openai" && family != "gemini":
-				def = "high"
-			case contains(efforts, "medium"):
-				def = "medium"
-			default:
-				def = efforts[len(efforts)-1]
-			}
-		}
+		efforts, def, canDisable := ThinkingCapability(it)
 		mc.Reasoning = true
 		mc.Thinking = config.ThinkingConfig{
 			Mode:         "enabled",
 			Efforts:      efforts,
 			DefaultLevel: def,
 			Format:       DefaultReasoningFormat(it.ID),
-			CanDisable:   CanDisableThinking(it.ID) || contains(it.ReasoningOptions, "none"),
+			CanDisable:   canDisable,
 		}
 	}
 	return mc
@@ -559,8 +585,8 @@ func DisplayName(name, id string) string {
 }
 
 // MergeModels merges freshly fetched models into an existing list, keeping the
-// user's enabled flag, alias, roles, and manual thinking overrides for models
-// that already exist. New models are added with enableNew. Models no longer
+// user's enabled flag, alias, roles, endpoint override and display name for
+// models that already exist (reasoning capabilities are always re-inferred). New models are added with enableNew. Models no longer
 // served by DC AI are dropped.
 func MergeModels(existing []config.ModelConfig, fetched []config.ModelConfig, enableNew bool) []config.ModelConfig {
 	byID := make(map[string]config.ModelConfig, len(existing))
@@ -580,14 +606,119 @@ func MergeModels(existing []config.ModelConfig, fetched []config.ModelConfig, en
 			if old.Name != "" {
 				f.Name = old.Name
 			}
-			if old.Reasoning && len(old.Thinking.Efforts) > 0 {
-				f.Reasoning = true
-				f.Thinking = old.Thinking
-			}
+			f.API = old.API
 		} else {
 			f.Enabled = enableNew
 		}
 		out = append(out, f)
 	}
 	return out
+}
+
+type knownThinking struct {
+	efforts    []string
+	def        string
+	canDisable bool
+}
+
+var (
+	reDeepSeekV4   = regexp.MustCompile(`^deepseek-v4-(?:flash|pro)(?:-|$)`)
+	reMistralSmall = regexp.MustCompile(`^mistral-small-(?:latest|2603)(?:-|$)`)
+	reMistralMed   = regexp.MustCompile(`^mistral-medium-(?:latest|3-5)(?:-|$)`)
+	reGPT5Older    = regexp.MustCompile(`^gpt-5\.(?:1|2|4)(?:-|$)`)
+)
+
+// knownThinkingCapability ports dc-ai-copilot getKnownThinkingCapability:
+// curated per-model ladders that win over the generic vendor ladder.
+func knownThinkingCapability(id string) (knownThinking, bool) {
+	n := NormalizeModelID(id)
+	if reClaudeAdaptive.MatchString(n) {
+		efforts := []string{"low", "medium", "high", "max"}
+		if reClaudeXhigh.MatchString(n) {
+			efforts = []string{"low", "medium", "high", "xhigh", "max"}
+		}
+		def := "high"
+		if strings.Contains(n, "sonnet-4-6") {
+			def = "medium"
+		}
+		return knownThinking{efforts, def, reClaudeDisablable.MatchString(n)}, true
+	}
+	if reClaudeManual.MatchString(n) {
+		return knownThinking{[]string{"low", "medium", "high", "max"}, "high", true}, true
+	}
+	gem := func(efforts []string, def string, canDisable bool) (knownThinking, bool) {
+		return knownThinking{efforts, def, canDisable}, true
+	}
+	switch {
+	case reDeepSeekV4.MatchString(n):
+		return gem([]string{"low", "high", "max"}, "high", true)
+	case reMistralSmall.MatchString(n), reMistralMed.MatchString(n):
+		return gem([]string{"high"}, "high", true)
+	case strings.HasPrefix(n, "gemini-3.7-flash"):
+		return gem([]string{"low", "medium", "high"}, "medium", false)
+	case strings.HasPrefix(n, "gemini-3.6-flash"):
+		return gem([]string{"minimal", "low", "medium", "high"}, "medium", false)
+	case strings.HasPrefix(n, "gemini-3.5-flash-lite"):
+		return gem([]string{"minimal", "low", "medium", "high"}, "minimal", false)
+	case strings.HasPrefix(n, "gemini-3.5-flash"):
+		return gem([]string{"minimal", "low", "medium", "high"}, "medium", false)
+	case strings.HasPrefix(n, "gemini-3.1-pro"):
+		return gem([]string{"low", "medium", "high"}, "high", false)
+	case strings.HasPrefix(n, "gemini-3.1-flash-lite"):
+		return gem([]string{"minimal", "low", "medium", "high"}, "minimal", false)
+	case strings.HasPrefix(n, "gemini-3-flash"):
+		return gem([]string{"minimal", "low", "medium", "high"}, "high", false)
+	case strings.HasPrefix(n, "gemini-3-pro"):
+		return gem([]string{"low", "high"}, "high", false)
+	case strings.HasPrefix(n, "gemini-2.5-pro"):
+		return gem([]string{"low", "medium", "high"}, "high", false)
+	case strings.HasPrefix(n, "gemini-2.5-flash-lite"):
+		return gem([]string{"low", "medium", "high"}, "none", true)
+	case strings.HasPrefix(n, "gemini-2.5-flash"):
+		return gem([]string{"low", "medium", "high"}, "medium", true)
+	case strings.Contains(n, "gpt-5.6"):
+		return gem([]string{"low", "medium", "high", "xhigh", "max"}, "medium", true)
+	case strings.Contains(n, "gpt-5.5-pro"):
+		return gem([]string{"medium", "high", "xhigh"}, "high", false)
+	case strings.Contains(n, "gpt-5.5"), reGPT5Older.MatchString(n):
+		return gem([]string{"low", "medium", "high", "xhigh"}, "medium", true)
+	case reGPT5Base.MatchString(n):
+		return gem([]string{"minimal", "low", "medium", "high"}, "medium", false)
+	}
+	return knownThinking{}, false
+}
+
+// ThinkingCapability resolves (efforts, defaultEffort, canDisable) with the
+// same precedence as dc-ai-copilot getThinkingCapability: explicit gateway
+// metadata → curated per-model table → vendor ladder.
+func ThinkingCapability(it ModelItem) ([]string, string, bool) {
+	known, hasKnown := knownThinkingCapability(it.ID)
+	raw := append(append([]string{}, it.ReasoningOptions...), it.ReasoningEfforts...)
+	if declared := FilterEfforts(raw); len(declared) > 0 {
+		canDisable := contains(raw, "none")
+		def := strings.ToLower(strings.TrimSpace(it.DefaultReasoningEffort))
+		switch {
+		case def == "none" && canDisable:
+		case contains(declared, def):
+		case hasKnown && contains(declared, known.def):
+			def = known.def
+		case contains(declared, "medium"):
+			def = "medium"
+		default:
+			def = declared[0]
+		}
+		return declared, def, canDisable
+	}
+	if hasKnown {
+		return known.efforts, known.def, known.canDisable
+	}
+	efforts := VendorEfforts(it.ID)
+	if len(efforts) == 0 {
+		return []string{"low", "medium", "high", "max"}, "high", true
+	}
+	def := efforts[0]
+	if contains(efforts, "medium") {
+		def = "medium"
+	}
+	return efforts, def, ModelFamily(it.ID) == "deepseek"
 }

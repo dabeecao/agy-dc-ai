@@ -830,3 +830,82 @@ func TestDCAIBillingEndpointCachesAndForces(t *testing.T) {
 		t.Fatalf("expected forced refresh, calls=%d out=%v", calls, out)
 	}
 }
+
+func TestResponsesEndpointSelection(t *testing.T) {
+	var paths []string
+	var lastBody map[string]any
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		lastBody = map[string]any{}
+		_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		switch r.URL.Path {
+		case "/v1/responses":
+			if lastBody["stream"] == true {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"via responses\"}\n\n")
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}}\n\n")
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"r2","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`)
+		case "/v1/chat/completions":
+			_, _ = io.WriteString(w, `{"id":"c","choices":[{"message":{"role":"assistant","content":"via chat"},"finish_reason":"stop"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := store.Get()
+	luna := dcaiModel("gpt-6-luna")
+	chatOnly := dcaiModel("deepseek-v4.1-flash")
+	chatOnly.API = config.APIChat
+	cfg.Server.AllowInsecureLAN = true
+	cfg.Providers = []config.ProviderConfig{{ID: "dc-ai", Name: "DC AI", Enabled: true, API: config.APIResponses, BaseURL: mock.URL + "/v1",
+		AuthType: "bearer", APIKey: config.NewSecret("sk-resp-1234"), Models: []config.ModelConfig{luna, chatOnly}}}
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	res, err := http.Post(ts.URL+"/v1beta/models/dcai/gpt-6-luna@xhigh:streamGenerateContent?alt=sse", "application/json", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	reasoning, _ := lastBody["reasoning"].(map[string]any)
+	if res.Header.Get("X-DCAI-Endpoint") != "responses" || !strings.Contains(string(body), "via responses") || reasoning["effort"] != "xhigh" {
+		t.Fatalf("provider default responses: endpoint=%s body=%s req=%v", res.Header.Get("X-DCAI-Endpoint"), body, lastBody)
+	}
+
+	res, err = http.Post(ts.URL+"/v1beta/models/deepseek-v4.1-flash:generateContent", "application/json", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.Header.Get("X-DCAI-Endpoint") != "chat" || !strings.Contains(string(body), "via chat") {
+		t.Fatalf("per-model chat override: endpoint=%s body=%s", res.Header.Get("X-DCAI-Endpoint"), body)
+	}
+
+	pr, err := http.Post(ts.URL+"/api/v1/providers/test", "application/json", strings.NewReader(`{"modelId":"gpt-6-luna"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var probe map[string]any
+	_ = json.NewDecoder(pr.Body).Decode(&probe)
+	pr.Body.Close()
+	if probe["ok"] != true || probe["endpoint"] != "responses" {
+		t.Fatalf("probe should use responses: %v", probe)
+	}
+	if paths[len(paths)-1] != "/v1/responses" {
+		t.Fatalf("unexpected upstream paths %v", paths)
+	}
+}
