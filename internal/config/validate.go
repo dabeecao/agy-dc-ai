@@ -9,8 +9,10 @@ import (
 )
 
 var allowedAPITypes = map[string]bool{
-	APIChat:      true,
 	APIResponses: true,
+	APIChat:      true,
+	APIAnthropic: true,
+	APIGoogle:    true,
 }
 
 var allowedAuthTypes = map[string]bool{
@@ -57,7 +59,7 @@ func ValidateConfig(cfg *Config) error {
 
 		p.API = NormalizeAPIType(p.API)
 		if !allowedAPITypes[p.API] {
-			return fmt.Errorf("provider %q: unsupported api type %q (use openai-compatible or openai-responses)", p.ID, p.API)
+			return fmt.Errorf("provider %q: unsupported api type %q (use openai-responses, openai-completions, anthropic-messages, or google-generative-ai)", p.ID, p.API)
 		}
 		if p.AuthType == "" {
 			p.AuthType = "bearer"

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"agy-dc-ai/internal/dcai"
 	"agy-dc-ai/internal/protocol"
 	"agy-dc-ai/internal/telemetry"
+	"agy-dc-ai/internal/updater"
 )
 
 func TestEndToEndGeminiToDCAIProxyAndUI(t *testing.T) {
@@ -346,6 +348,7 @@ func TestDiscoverModelsDraftProbeAndSyncSave(t *testing.T) {
 	}
 	tel := telemetry.NewStore(t.TempDir())
 	srv := New(store, tel)
+	srv.modelsDevFetch = nil
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -485,12 +488,13 @@ func TestDCAIRefreshTestToolsAndClaudeReasoning(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	srv := New(store, telemetry.NewStore(filepath.Join(home, "data")))
+	srv.modelsDevFetch = nil
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
 	// 1. Refresh fetches /models, drops non-chat models, enables the provider.
 	refRes, err := http.Post(ts.URL+"/api/v1/dcai/refresh", "application/json", strings.NewReader(`{
-		"baseUrl":"`+mockAPI.URL+`/v1","apiKey":"sk-dcai-test"
+		"baseUrl":"`+mockAPI.URL+`/v1","api":"openai-completions","apiKey":"sk-dcai-test"
 	}`))
 	if err != nil {
 		t.Fatalf("refresh: %v", err)
@@ -917,5 +921,175 @@ func TestResponsesEndpointSelection(t *testing.T) {
 	res.Body.Close()
 	if res.Header.Get("X-DCAI-Endpoint") != "chat" || !strings.Contains(string(body), "via chat") {
 		t.Fatalf("chat endpoint: endpoint=%s body=%s", res.Header.Get("X-DCAI-Endpoint"), body)
+	}
+}
+
+func TestAnthropicAndGoogleProtocols(t *testing.T) {
+	var antHeaderAuth, antHeaderVer, gemHeaderAuth string
+	var lastGemReq map[string]any
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/messages":
+			antHeaderAuth = r.Header.Get("x-api-key")
+			antHeaderVer = r.Header.Get("anthropic-version")
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n")
+			_, _ = io.WriteString(w, "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"via anthropic\"}}\n\n")
+			_, _ = io.WriteString(w, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n")
+		case "/v1beta/models/gemini-4-neon:streamGenerateContent":
+			gemHeaderAuth = r.Header.Get("x-goog-api-key")
+			lastGemReq = map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&lastGemReq)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"responseId\":\"g1\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"via gemini\"}]}}]}\n\n")
+		case "/v1beta/models/gemini-4-neon:generateContent":
+			gemHeaderAuth = r.Header.Get("x-goog-api-key")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"responseId":"g2","candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"OK"}]}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := store.Get()
+	cfg.Server.AllowInsecureLAN = true
+	cfg.Providers = []config.ProviderConfig{{
+		ID:       "dc-ai",
+		Name:     "DC AI",
+		Enabled:  true,
+		API:      config.APIAnthropic,
+		BaseURL:  mock.URL + "/v1",
+		AuthType: "bearer",
+		APIKey:   config.NewSecret("sk-proto-1234"),
+		Models:   []config.ModelConfig{dcaiModel("claude-opus-4-6"), dcaiModel("gemini-4-neon")},
+	}}
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	srv.modelsDevFetch = nil
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Anthropic Messages streaming
+	res, err := http.Post(ts.URL+"/v1beta/models/dcai/claude-opus-4-6@high:streamGenerateContent?alt=sse", "application/json", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.Header.Get("X-DCAI-Endpoint") != "anthropic" || !strings.Contains(string(body), "via anthropic") || antHeaderAuth != "sk-proto-1234" || antHeaderVer != "2023-06-01" {
+		t.Fatalf("anthropic proxy failed: endpoint=%s auth=%s ver=%s body=%s", res.Header.Get("X-DCAI-Endpoint"), antHeaderAuth, antHeaderVer, body)
+	}
+
+	// 2. Switch to Google Gemini native protocol
+	cfg = store.Get()
+	cfg.Providers[0].API = config.APIGoogle
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	res, err = http.Post(ts.URL+"/v1beta/models/dcai/gemini-4-neon@xhigh:streamGenerateContent?alt=sse", "application/json", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	genCfg, _ := lastGemReq["generationConfig"].(map[string]any)
+	thinkCfg, _ := genCfg["thinkingConfig"].(map[string]any)
+	if res.Header.Get("X-DCAI-Endpoint") != "gemini" || !strings.Contains(string(body), "via gemini") || gemHeaderAuth != "sk-proto-1234" || thinkCfg["thinkingLevel"] != "XHIGH" {
+		t.Fatalf("google proxy failed: endpoint=%s auth=%s req=%v body=%s", res.Header.Get("X-DCAI-Endpoint"), gemHeaderAuth, lastGemReq, body)
+	}
+
+	// 3. Probe on Google Gemini protocol
+	pr, err := http.Post(ts.URL+"/api/v1/providers/test", "application/json", strings.NewReader(`{"modelId":"gemini-4-neon"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var probe map[string]any
+	_ = json.NewDecoder(pr.Body).Decode(&probe)
+	pr.Body.Close()
+	if probe["ok"] != true || probe["endpoint"] != "gemini" {
+		t.Fatalf("expected gemini probe OK, got %v", probe)
+	}
+}
+
+func TestUpdateCheckEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	calls := 0
+	var nextErr error
+	srv.updateCheck = func(_ context.Context) (updater.CheckResult, error) {
+		calls++
+		if nextErr != nil {
+			return updater.CheckResult{}, nextErr
+		}
+		return updater.CheckResult{
+			CurrentVersion:  "v0.2.0",
+			LatestVersion:   "v0.3.0",
+			UpdateAvailable: true,
+			AssetName:       "agy-dc-ai-darwin-arm64",
+			ReleaseURL:      "https://github.com/dabeecao/agy-dc-ai/releases/tag/v0.3.0",
+			PublishedAt:     "2026-12-03T00:00:00Z",
+		}, nil
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. First GET invokes updateCheck and caches result.
+	res, err := http.Get(ts.URL + "/api/v1/update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	_ = json.NewDecoder(res.Body).Decode(&body)
+	res.Body.Close()
+	if calls != 1 || body["ok"] != true || body["cached"] != false || body["updateAvailable"] != true || body["latestVersion"] != "v0.3.0" {
+		t.Fatalf("unexpected first GET /api/v1/update: calls=%d body=%v", calls, body)
+	}
+
+	// 2. Second GET hits cache.
+	res2, err := http.Get(ts.URL + "/api/v1/update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body2 map[string]any
+	_ = json.NewDecoder(res2.Body).Decode(&body2)
+	res2.Body.Close()
+	if calls != 1 || body2["cached"] != true || body2["latestVersion"] != "v0.3.0" {
+		t.Fatalf("expected cached second GET: calls=%d body=%v", calls, body2)
+	}
+
+	// 3. POST bypasses cache and surfaces errors cleanly.
+	nextErr = fmt.Errorf("github api unreachable")
+	res3, err := http.Post(ts.URL+"/api/v1/update", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body3 map[string]any
+	_ = json.NewDecoder(res3.Body).Decode(&body3)
+	res3.Body.Close()
+	if calls != 2 || body3["ok"] != false || body3["cached"] != false || body3["error"] != "github api unreachable" {
+		t.Fatalf("unexpected POST error response: calls=%d body=%v", calls, body3)
+	}
+
+	// 4. Unsupported HTTP method returns 405.
+	req, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/update", nil)
+	res4, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res4.Body.Close()
+	if res4.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for DELETE /api/v1/update, got %d", res4.StatusCode)
 	}
 }

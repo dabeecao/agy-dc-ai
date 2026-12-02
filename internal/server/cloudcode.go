@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"agy-dc-ai/internal/config"
+	"agy-dc-ai/internal/dcai"
 	"agy-dc-ai/internal/protocol"
 	"agy-dc-ai/internal/router"
 )
@@ -390,7 +391,7 @@ func InjectDCAIModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 			}
 			baseKey := "dcai/" + alias
 
-			levels := pickDisplayThinkingLevels(m)
+			levels := pickDisplayThinkingLevels(m, p.API)
 			if useGrouped && m.Reasoning && len(levels) > 1 {
 				var groupLevels []map[string]any
 				var defaultKey string
@@ -647,8 +648,8 @@ type thinkingLevelSpec struct {
 }
 
 // pickDisplayThinkingLevels lists every effort the model supports (plus "none"
-// when thinking can be disabled), in the same order dc-ai-copilot exposes them.
-func pickDisplayThinkingLevels(m config.ModelConfig) []thinkingLevelSpec {
+// when thinking can be disabled), preserving the full vendor ladder across all protocols.
+func pickDisplayThinkingLevels(m config.ModelConfig, api string) []thinkingLevelSpec {
 	if !m.Reasoning || strings.EqualFold(m.Thinking.Mode, "off") {
 		return nil
 	}
@@ -661,14 +662,15 @@ func pickDisplayThinkingLevels(m config.ModelConfig) []thinkingLevelSpec {
 		{suffix: "xhigh", display: "Extra High", levelNum: 4},
 		{suffix: "max", display: "Max", levelNum: 4},
 	}
+	efforts, canDisable := dcai.AdaptEffortsForAPI(m.Thinking.Efforts, m.Thinking.CanDisable, api)
 	supported := map[string]bool{}
-	for _, e := range m.Thinking.Efforts {
+	for _, e := range efforts {
 		supported[strings.ToLower(strings.TrimSpace(e))] = true
 	}
 	if len(supported) == 0 {
 		supported["low"], supported["high"] = true, true
 	}
-	if m.Thinking.CanDisable {
+	if canDisable {
 		supported["none"] = true
 	}
 	var out []thinkingLevelSpec

@@ -23,11 +23,22 @@ const (
 type Config struct {
 	SchemaVersion int               `json:"schemaVersion"`
 	Server        ServerConfig      `json:"server"`
+	Catalog       CatalogConfig     `json:"catalog,omitempty"`
 	Providers     []ProviderConfig  `json:"providers"`
 	Guardrails    GuardrailConfig   `json:"guardrails"`
 	Vision        VisionConfig      `json:"vision"`
 	Antigravity   AntigravityConfig `json:"antigravity"`
 	UpdatedAt     time.Time         `json:"updatedAt,omitempty"`
+}
+
+// CatalogConfig controls model capability enrichment.
+type CatalogConfig struct {
+	UseModelsDev *bool `json:"useModelsDev,omitempty"` // nil = true (enrich from models.dev)
+}
+
+// UseModelsDev reports whether models.dev enrichment is enabled (default true).
+func (c Config) UseModelsDev() bool {
+	return c.Catalog.UseModelsDev == nil || *c.Catalog.UseModelsDev
 }
 
 type ServerConfig struct {
@@ -43,7 +54,7 @@ type ProviderConfig struct {
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`
 	Enabled       bool              `json:"enabled"`
-	API           string            `json:"api"`     // Always "openai-compatible" (DC AI /v1/chat/completions)
+	API           string            `json:"api"`     // One of SupportedAPIs (default "openai-responses")
 	BaseURL       string            `json:"baseUrl"` // e.g., https://dc-ai.dabeecao.org/v1
 	AuthType      string            `json:"auth"`    // "bearer" (default), "apiKey", or "none"
 	APIKey        SecretString      `json:"apiKey"`  // Redacted on standard MarshalJSON
@@ -71,20 +82,40 @@ func (p ProviderConfig) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// Upstream DC AI endpoint dialects.
+// Upstream DC AI endpoint dialects (aligned with dsh-dc-ai-api).
 const (
-	APIChat      = "openai-compatible" // POST /v1/chat/completions
-	APIResponses = "openai-responses"  // POST /v1/responses
+	APIResponses = "openai-responses"     // POST /v1/responses (default)
+	APIChat      = "openai-completions"   // POST /v1/chat/completions
+	APIAnthropic = "anthropic-messages"   // POST /v1/messages
+	APIGoogle    = "google-generative-ai" // POST /v1beta/models/<id>:...
 )
 
-// NormalizeAPIType maps endpoint aliases to APIChat or APIResponses. Unknown
-// values are returned trimmed so ValidateConfig can reject them.
+// SupportedAPIs lists the canonical wire protocols in UI display order.
+var SupportedAPIs = []string{APIResponses, APIChat, APIAnthropic, APIGoogle}
+
+// IsSupportedAPI reports whether api is one of the canonical wire protocols.
+func IsSupportedAPI(api string) bool {
+	for _, s := range SupportedAPIs {
+		if api == s {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeAPIType maps endpoint aliases to one of SupportedAPIs. Empty
+// defaults to APIResponses. Unknown values are returned trimmed so
+// ValidateConfig can reject them.
 func NormalizeAPIType(api string) string {
 	switch strings.ToLower(strings.TrimSpace(api)) {
-	case "", "openai", "openai-compatible", "openai-completions", "chat-completions", "chat", "completions", "dc-ai", "dcai":
-		return APIChat
-	case "openai-responses", "responses", "response":
+	case "", "openai-responses", "responses", "response":
 		return APIResponses
+	case "openai", "openai-compatible", "openai-completions", "chat-completions", "chat", "completions", "dc-ai", "dcai":
+		return APIChat
+	case "anthropic-messages", "anthropic", "claude", "messages":
+		return APIAnthropic
+	case "google-generative-ai", "google", "gemini", "google-gemini":
+		return APIGoogle
 	default:
 		return strings.TrimSpace(api)
 	}
@@ -209,7 +240,7 @@ func DefaultDCAIProvider() ProviderConfig {
 		ID:       DefaultProviderID,
 		Name:     DefaultProviderName,
 		Enabled:  false,
-		API:      "openai-compatible",
+		API:      APIResponses,
 		BaseURL:  DefaultBaseURL,
 		AuthType: "bearer",
 		Source:   "dc-ai",

@@ -200,16 +200,25 @@ func TestStoreLoadValidatesAndCustomHeadersMasked(t *testing.T) {
 	}
 
 	// Generic provider API dialect aliases must normalize cleanly
-	if got := NormalizeAPIType("openai-completions"); got != "openai-compatible" {
-		t.Fatalf("expected openai-completions -> openai-compatible, got %q", got)
+	if got := NormalizeAPIType(""); got != APIResponses {
+		t.Fatalf("expected empty -> openai-responses, got %q", got)
 	}
-	if got := NormalizeAPIType("dc-ai"); got != "openai-compatible" {
-		t.Fatalf("expected dc-ai -> openai-compatible, got %q", got)
+	if got := NormalizeAPIType("openai-compatible"); got != APIChat {
+		t.Fatalf("expected openai-compatible -> openai-completions, got %q", got)
+	}
+	if got := NormalizeAPIType("dc-ai"); got != APIChat {
+		t.Fatalf("expected dc-ai -> openai-completions, got %q", got)
 	}
 	if got := NormalizeAPIType("responses"); got != APIResponses {
 		t.Fatalf("expected responses -> openai-responses, got %q", got)
 	}
-	if got := NormalizeAPIType("anthropic-messages"); got != "anthropic-messages" {
+	if got := NormalizeAPIType("anthropic"); got != APIAnthropic {
+		t.Fatalf("expected anthropic -> anthropic-messages, got %q", got)
+	}
+	if got := NormalizeAPIType("gemini"); got != APIGoogle {
+		t.Fatalf("expected gemini -> google-generative-ai, got %q", got)
+	}
+	if got := NormalizeAPIType("unknown-dialect"); got != "unknown-dialect" {
 		t.Fatalf("expected unsupported dialect to pass through for validation, got %q", got)
 	}
 }

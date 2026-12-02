@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,22 +11,27 @@ import (
 	"time"
 
 	"agy-dc-ai/internal/config"
+	"agy-dc-ai/internal/dcai"
 	"agy-dc-ai/internal/router"
 	"agy-dc-ai/internal/telemetry"
+	"agy-dc-ai/internal/updater"
 )
 
 // Version is the agy-dc-ai release reported by the admin API.
 var Version = "dev"
 
 type Server struct {
-	store      *config.Store
-	guard      *router.Guard
-	telemetry  *telemetry.Store
-	cloudCode  *cloudCodeClient
-	httpClient *http.Client
-	startedAt  time.Time
-	mux        *http.ServeMux
-	billing    billingCache
+	store          *config.Store
+	guard          *router.Guard
+	telemetry      *telemetry.Store
+	cloudCode      *cloudCodeClient
+	httpClient     *http.Client
+	startedAt      time.Time
+	mux            *http.ServeMux
+	billing        billingCache
+	update         updateCache
+	updateCheck    func(ctx context.Context) (updater.CheckResult, error)
+	modelsDevFetch func(ctx context.Context) (*dcai.ModelsDevIndex, error)
 }
 
 func New(store *config.Store, tel *telemetry.Store) *Server {
@@ -84,12 +90,37 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 		},
 	}
 
+	s.modelsDevFetch = func(ctx context.Context) (*dcai.ModelsDevIndex, error) {
+		return dcai.FetchModelsDev(ctx, s.modelsDevClient())
+	}
+	s.updateCheck = func(ctx context.Context) (updater.CheckResult, error) {
+		res, _, err := updater.Check(ctx, updater.Options{
+			CurrentVersion: Version,
+		})
+		return res, err
+	}
+
 	store.OnChange(func(next config.Config) {
 		s.guard.UpdateConfig(next.Guardrails)
 	})
 
 	s.registerRoutes()
 	return s
+}
+
+func (s *Server) modelsDevClient() *http.Client {
+	return &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("stopped after 3 redirects")
+			}
+			if req.URL == nil {
+				return errors.New("redirect missing target URL")
+			}
+			return config.ValidateUpstreamURL(req.URL.String(), false)
+		},
+	}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -143,6 +174,14 @@ func (s *Server) registerRoutes() {
 		}
 	}))
 	s.mux.HandleFunc("/api/v1/dcai/refresh", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleDCAIRefresh)))
+	s.mux.HandleFunc("/api/v1/update", s.protectAdminAPI(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodPost:
+			s.handleCheckUpdate(w, r)
+		default:
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		}
+	}))
 	s.mux.HandleFunc("/api/v1/antigravity/sync", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAntigravitySync)))
 	s.mux.HandleFunc("/api/v1/events", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleLiveEvents)))
 	s.mux.HandleFunc("/api/v1/metrics/reset", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleResetMetrics)))

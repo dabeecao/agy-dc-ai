@@ -241,7 +241,7 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 	if strings.TrimSpace(req.API) == "" && saved != nil {
 		api = config.NormalizeAPIType(saved.API)
 	}
-	if api != config.APIChat && api != config.APIResponses {
+	if !config.IsSupportedAPI(api) {
 		return config.ProviderConfig{}, "", fmt.Errorf("unsupported api type %q", req.API)
 	}
 	authType := strings.TrimSpace(req.AuthType)
@@ -304,19 +304,31 @@ func (s *Server) noRedirectClient() *http.Client {
 	return &c
 }
 
-// fetchProviderModels lists chat models from DC AI and maps them to model configs.
+// fetchProviderModels lists chat models from DC AI and enriches them with
+// models.dev capabilities when enabled.
 func (s *Server) fetchProviderModels(ctx context.Context, prov config.ProviderConfig) ([]config.ModelConfig, error) {
 	key := ""
 	if prov.AuthType != "none" {
 		key = prov.APIKey.Expose()
 	}
-	items, err := dcai.FetchModels(ctx, s.noRedirectClient(), prov.BaseURL, key)
+	items, err := dcai.FetchModelsForAPI(ctx, s.noRedirectClient(), prov.BaseURL, key, prov.API)
 	if err != nil {
 		return nil, errors.New(redactProviderSecrets(err.Error(), prov))
 	}
+	var idx *dcai.ModelsDevIndex
+	if s.store.Get().UseModelsDev() && s.modelsDevFetch != nil {
+		idx, _ = s.modelsDevFetch(ctx)
+	}
 	out := make([]config.ModelConfig, 0, len(items))
 	for _, it := range items {
-		out = append(out, dcai.ToModelConfig(it))
+		var dev *dcai.ModelsDevRecord
+		if idx != nil {
+			dev = idx.Lookup(it.ID)
+		}
+		if dcai.IsImageModel(it, dev) {
+			continue
+		}
+		out = append(out, dcai.ToModelConfigWithCatalog(it, dev))
 	}
 	return out, nil
 }
@@ -342,9 +354,14 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	urls := dcai.ModelsURLsForAPI(prov.BaseURL, prov.API)
+	endpoint := dcai.ModelsURL(prov.BaseURL)
+	if len(urls) > 0 {
+		endpoint = urls[0]
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
-		"endpoint": dcai.ModelsURL(prov.BaseURL),
+		"endpoint": endpoint,
 		"models":   models,
 	})
 }
@@ -483,20 +500,26 @@ type probeResult struct {
 	err       error
 }
 
-// runProbe translates gReq for the provider's endpoint (chat completions or
-// responses), sends it unary, and converts the reply.
+// runProbe translates gReq for the provider's endpoint, sends it unary, and converts the reply.
 func (s *Server) runProbe(ctx context.Context, prov config.ProviderConfig, model config.ModelConfig, gReq *protocol.GeminiRequest, effort string) probeResult {
 	api := config.NormalizeAPIType(prov.API)
 	opts := protocol.TranslateOptions{Model: model, EffortOverride: effort}
 	var payload any
+	var endpoint string
 	var err error
-	endpoint := dcai.ChatCompletionsURL(prov.BaseURL)
-	res := probeResult{endpoint: "chat"}
-	if api == config.APIResponses {
+	res := probeResult{endpoint: endpointTag(api)}
+	switch api {
+	case config.APIResponses:
 		endpoint = dcai.ResponsesURL(prov.BaseURL)
-		res.endpoint = "responses"
 		payload, err = protocol.GeminiToResponses(gReq, opts)
-	} else {
+	case config.APIAnthropic:
+		endpoint = dcai.AnthropicMessagesURL(prov.BaseURL)
+		payload, err = protocol.GeminiToAnthropic(gReq, opts)
+	case config.APIGoogle:
+		endpoint = dcai.GeminiGenerateURL(prov.BaseURL, model.ID, false)
+		payload, err = protocol.PrepareGeminiUpstream(gReq, opts)
+	default:
+		endpoint = dcai.ChatCompletionsURL(prov.BaseURL)
 		payload, err = protocol.GeminiToOpenAI(gReq, opts)
 	}
 	if err != nil {
@@ -513,7 +536,7 @@ func (s *Server) runProbe(ctx context.Context, prov config.ProviderConfig, model
 	if prov.AuthType == "" {
 		prov.AuthType = "bearer"
 	}
-	applyProviderAuth(httpReq, prov)
+	applyProtocolAuth(httpReq, prov, api)
 
 	start := time.Now()
 	resp, err := s.noRedirectClient().Do(httpReq)
@@ -533,7 +556,8 @@ func (s *Server) runProbe(ctx context.Context, prov config.ProviderConfig, model
 		res.err = fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
 		return res
 	}
-	if api == config.APIResponses {
+	switch api {
+	case config.APIResponses:
 		var rResp protocol.ResponsesObject
 		if err := json.Unmarshal(body, &rResp); err != nil {
 			res.err = fmt.Errorf("upstream /responses did not return JSON: %w", err)
@@ -541,18 +565,30 @@ func (s *Server) runProbe(ctx context.Context, prov config.ProviderConfig, model
 		}
 		res.gResp, res.usage, res.err = protocol.ResponsesUnaryToGemini(&rResp, model.ID)
 		return res
-	}
-	var oResp protocol.OpenAIResponse
-	if err := json.Unmarshal(body, &oResp); err != nil {
-		res.err = fmt.Errorf("upstream /chat/completions did not return JSON: %w", err)
+	case config.APIAnthropic:
+		var aResp protocol.AnthropicResponse
+		if err := json.Unmarshal(body, &aResp); err != nil {
+			res.err = fmt.Errorf("upstream /v1/messages did not return JSON: %w", err)
+			return res
+		}
+		res.gResp, res.usage, res.err = protocol.AnthropicUnaryToGemini(&aResp, model.ID)
+		return res
+	case config.APIGoogle:
+		res.gResp, res.usage, res.err = protocol.GeminiUnaryPassthrough(body, model.ID)
+		return res
+	default:
+		var oResp protocol.OpenAIResponse
+		if err := json.Unmarshal(body, &oResp); err != nil {
+			res.err = fmt.Errorf("upstream /chat/completions did not return JSON: %w", err)
+			return res
+		}
+		if err := protocol.ValidateOpenAIUnary(&oResp); err != nil {
+			res.err = err
+			return res
+		}
+		res.gResp, res.usage = protocol.OpenAIUnaryToGemini(&oResp, model.ID)
 		return res
 	}
-	if err := protocol.ValidateOpenAIUnary(&oResp); err != nil {
-		res.err = err
-		return res
-	}
-	res.gResp, res.usage = protocol.OpenAIUnaryToGemini(&oResp, model.ID)
-	return res
 }
 
 func findModel(prov config.ProviderConfig, modelID string) config.ModelConfig {

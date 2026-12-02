@@ -102,7 +102,7 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 
 	reqID := newRequestID()
 	start := time.Now()
-	statusCode, ttftMs, usage, callErr := s.executeOpenAITarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
+	statusCode, ttftMs, usage, callErr := s.executeTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
 	ev := telemetry.RequestEvent{
 		ID:             reqID,
 		Timestamp:      time.Now().UTC(),
@@ -214,7 +214,20 @@ func parseGeminiActionPath(path string) (model string, action string, ok bool) {
 	}
 }
 
-func (s *Server) executeOpenAITarget(
+func endpointTag(api string) string {
+	switch config.NormalizeAPIType(api) {
+	case config.APIResponses:
+		return "responses"
+	case config.APIAnthropic:
+		return "anthropic"
+	case config.APIGoogle:
+		return "gemini"
+	default:
+		return "chat"
+	}
+}
+
+func (s *Server) executeTarget(
 	ctx context.Context,
 	w http.ResponseWriter,
 	cfg config.Config,
@@ -223,19 +236,27 @@ func (s *Server) executeOpenAITarget(
 	isStream bool,
 	wantSSE bool,
 ) (int, int64, protocol.UsageSnapshot, error) {
-	useResponses := config.NormalizeAPIType(target.Provider.API) == config.APIResponses
+	api := config.NormalizeAPIType(target.Provider.API)
 	topts := protocol.TranslateOptions{
 		Model:          target.Model,
 		Stream:         isStream,
 		EffortOverride: target.EffortOverride,
 	}
 	var upstreamReq any
+	var endpoint string
 	var err error
-	endpoint := dcai.ChatCompletionsURL(target.Provider.BaseURL)
-	if useResponses {
+	switch api {
+	case config.APIResponses:
 		endpoint = dcai.ResponsesURL(target.Provider.BaseURL)
 		upstreamReq, err = protocol.GeminiToResponses(gReq, topts)
-	} else {
+	case config.APIAnthropic:
+		endpoint = dcai.AnthropicMessagesURL(target.Provider.BaseURL)
+		upstreamReq, err = protocol.GeminiToAnthropic(gReq, topts)
+	case config.APIGoogle:
+		endpoint = dcai.GeminiGenerateURL(target.Provider.BaseURL, target.Model.ID, isStream)
+		upstreamReq, err = protocol.PrepareGeminiUpstream(gReq, topts)
+	default:
+		endpoint = dcai.ChatCompletionsURL(target.Provider.BaseURL)
 		upstreamReq, err = protocol.GeminiToOpenAI(gReq, topts)
 	}
 	if err != nil {
@@ -260,13 +281,11 @@ func (s *Server) executeOpenAITarget(
 		if isStream {
 			httpReq.Header.Set("Accept", "text/event-stream")
 		}
-		// OpenAI-compatible endpoints default to Bearer when AuthType is unset,
-		// while preserving explicit apiKey (x-api-key) or none.
 		p := target.Provider
 		if p.AuthType == "" {
 			p.AuthType = "bearer"
 		}
-		applyProviderAuth(httpReq, p)
+		applyProtocolAuth(httpReq, p, api)
 
 		resp, reqErr = s.httpClient.Do(httpReq)
 		if reqErr == nil && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
@@ -299,54 +318,73 @@ func (s *Server) executeOpenAITarget(
 		return resp.StatusCode, 0, protocol.UsageSnapshot{}, fmt.Errorf("upstream %s HTTP %d: %s", target.Provider.ID, resp.StatusCode, msg)
 	}
 
-	if !isStream && useResponses {
-		ttft := time.Since(reqStart).Milliseconds()
-		var rResp protocol.ResponsesObject
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&rResp); err != nil {
-			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode responses unary response: %w", err)
-		}
-		gResp, usage, err := protocol.ResponsesUnaryToGemini(&rResp, target.Ref)
-		if err != nil {
-			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
-		}
-		setRouteHeaders(w, target, useResponses)
-		writeJSON(w, http.StatusOK, gResp)
-		return http.StatusOK, ttft, usage, nil
-	}
-
 	if !isStream {
 		ttft := time.Since(reqStart).Milliseconds()
-		var oResp protocol.OpenAIResponse
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&oResp); err != nil {
-			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode openai unary response: %w", err)
+		var gResp *protocol.GeminiResponse
+		var usage protocol.UsageSnapshot
+		switch api {
+		case config.APIResponses:
+			var rResp protocol.ResponsesObject
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&rResp); err != nil {
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode responses unary response: %w", err)
+			}
+			gResp, usage, err = protocol.ResponsesUnaryToGemini(&rResp, target.Ref)
+			if err != nil {
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
+			}
+		case config.APIAnthropic:
+			var aResp protocol.AnthropicResponse
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&aResp); err != nil {
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode anthropic unary response: %w", err)
+			}
+			gResp, usage, err = protocol.AnthropicUnaryToGemini(&aResp, target.Ref)
+			if err != nil {
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
+			}
+		case config.APIGoogle:
+			rawResp, rErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+			if rErr != nil {
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("read gemini unary response: %w", rErr)
+			}
+			gResp, usage, err = protocol.GeminiUnaryPassthrough(rawResp, target.Ref)
+			if err != nil {
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
+			}
+		default:
+			var oResp protocol.OpenAIResponse
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&oResp); err != nil {
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode openai unary response: %w", err)
+			}
+			if err := protocol.ValidateOpenAIUnary(&oResp); err != nil {
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
+			}
+			gResp, usage = protocol.OpenAIUnaryToGemini(&oResp, target.Ref)
 		}
-		if err := protocol.ValidateOpenAIUnary(&oResp); err != nil {
-			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
-		}
-		gResp, usage := protocol.OpenAIUnaryToGemini(&oResp, target.Ref)
-		setRouteHeaders(w, target, useResponses)
+		setRouteHeaders(w, target, api)
 		writeJSON(w, http.StatusOK, gResp)
 		return http.StatusOK, ttft, usage, nil
 	}
 
-	setRouteHeaders(w, target, useResponses)
+	setRouteHeaders(w, target, api)
 	return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
-		if useResponses {
+		switch api {
+		case config.APIResponses:
 			return protocol.StreamResponsesToGemini(resp.Body, target.Ref, emit)
+		case config.APIAnthropic:
+			return protocol.StreamAnthropicToGemini(resp.Body, target.Ref, emit)
+		case config.APIGoogle:
+			return protocol.StreamGeminiToGemini(resp.Body, target.Ref, emit)
+		default:
+			return protocol.StreamOpenAIToGemini(resp.Body, target.Ref, emit)
 		}
-		return protocol.StreamOpenAIToGemini(resp.Body, target.Ref, emit)
 	})
 }
 
-func setRouteHeaders(w http.ResponseWriter, target router.ResolvedTarget, useResponses bool) {
+func setRouteHeaders(w http.ResponseWriter, target router.ResolvedTarget, api string) {
 	w.Header().Set("X-DCAI-Provider", target.Provider.ID)
 	w.Header().Set("X-DCAI-Model", target.Model.ID)
 	w.Header().Set("X-DCAI-Route", target.Reason)
-	if useResponses {
-		w.Header().Set("X-DCAI-Endpoint", "responses")
-	} else {
-		w.Header().Set("X-DCAI-Endpoint", "chat")
-	}
+	w.Header().Set("X-DCAI-Endpoint", endpointTag(api))
 }
 
 func (s *Server) writeGeminiStreamResponse(
@@ -416,7 +454,7 @@ func (s *Server) writeGeminiStreamResponse(
 	return http.StatusOK, ttftMs, usage, nil
 }
 
-func applyProviderAuth(req *http.Request, p config.ProviderConfig) {
+func applyProtocolAuth(req *http.Request, p config.ProviderConfig, api string) {
 	// Apply custom headers first so explicit AuthType / APIKey cannot be silently overridden.
 	for k, v := range p.CustomHeaders {
 		tk := strings.TrimSpace(k)
@@ -426,14 +464,20 @@ func applyProviderAuth(req *http.Request, p config.ProviderConfig) {
 		req.Header.Set(tk, v)
 	}
 	key := p.APIKey.Expose()
-	if key != "" {
-		switch p.AuthType {
-		case "bearer":
-			req.Header.Set("Authorization", "Bearer "+key)
-		case "none":
-			// no auth header
-		default:
+	if key == "" || p.AuthType == "none" {
+		return
+	}
+	switch config.NormalizeAPIType(api) {
+	case config.APIAnthropic:
+		req.Header.Set("x-api-key", key)
+		req.Header.Set("anthropic-version", "2023-06-01")
+	case config.APIGoogle:
+		req.Header.Set("x-goog-api-key", key)
+	default:
+		if p.AuthType == "apiKey" {
 			req.Header.Set("x-api-key", key)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+key)
 		}
 	}
 }

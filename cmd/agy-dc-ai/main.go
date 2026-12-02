@@ -23,7 +23,7 @@ import (
 	"agy-dc-ai/internal/telemetry"
 )
 
-const version = "0.2.0"
+var version = "0.2.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -64,6 +64,8 @@ func main() {
 		err = cmdLaunchAgy(args)
 	case "mcp":
 		err = cmdMCP(args)
+	case "update", "self-update":
+		err = cmdUpdate(args)
 	case "version", "-v", "--version":
 		fmt.Printf("agy-dc-ai v%s\n", version)
 	case "help", "-h", "--help":
@@ -84,9 +86,9 @@ func printUsage() {
 	fmt.Printf(`agy-dc-ai v%s — DC AI models inside Google Antigravity (App 2.0 / IDE / CLI)
 
 Usage:
-  agy-dc-ai login [--api-key-env DC_AI_API_KEY] [--api chat|responses]  Save DC AI key, fetch models, sync Antigravity
+  agy-dc-ai login [--api-key-env DC_AI_API_KEY] [--api openai-responses|openai-completions|anthropic-messages|google-generative-ai]  Save DC AI key, fetch models, sync Antigravity
   agy-dc-ai models [list|refresh|enable|disable] [ids...|all]      Manage DC AI models
-  agy-dc-ai models endpoint <chat|responses>                       Choose the DC AI endpoint for all models
+  agy-dc-ai models endpoint <openai-responses|openai-completions|anthropic-messages|google-generative-ai>  Choose the DC AI wire protocol for all models
   agy-dc-ai usage [--json]                                         Show DC AI quota, balance & recent costs
   agy-dc-ai test [--model id]                                      Probe a DC AI model via the gateway
   agy-dc-ai test-tools [--model id]                                Verify tool calling for a DC AI model
@@ -97,6 +99,7 @@ Usage:
   agy-dc-ai doctor [--json]                                        Verify vault, Antigravity sync & live DC AI probe
   agy-dc-ai install [--sync]                                       Install background service (systemd / launchd / Windows)
   agy-dc-ai install-plugin [--source ./plugin]                     Install DC AI Studio plugin (Sidecar UI, MCP, Rules, Skill)
+  agy-dc-ai update [--check] [--version vX.Y.Z] [--force] [--json] Check or install the latest release binary
   agy-dc-ai uninstall [--keep-settings] [--purge]                  Remove service (--purge also deletes vault, metrics & plugin)
   agy-dc-ai mcp                                                    Run stdio MCP telemetry server for Antigravity
 `, version)

@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Existing tag to (re)build and publish, e.g. v0.2.0.'
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG_NAME }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - name: Verify tag format and plugin.json version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "${TAG_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag '${TAG_NAME}'. Expected semantic version tag such as v0.2.0." >&2
+            exit 1
+          fi
+          tag_version="${TAG_NAME#v}"
+          plugin_version="$(node -p "require('./plugin/plugin.json').version")"
+          if [ "${plugin_version}" != "${tag_version}" ]; then
+            echo "Tag ${TAG_NAME} does not match plugin/plugin.json version ${plugin_version}." >&2
+            exit 1
+          fi
+          echo "Building release v${tag_version}"
+
+      - name: Verify embedded plugin is in sync
+        shell: bash
+        run: |
+          if ! diff -ru plugin internal/plugin/dist; then
+            echo "internal/plugin/dist is out of sync with plugin/. Run 'make sync-plugin' and commit." >&2
+            exit 1
+          fi
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Script syntax checks
+        shell: bash
+        run: |
+          node --check plugin/sidecars/dcai_studio/main.mjs
+          bash -n install.sh
+
+      - name: Cross-compile release binaries
+        run: |
+          rm -rf dist
+          make cross VERSION="${TAG_NAME#v}"
+
+      - name: Verify SHA-256 checksums
+        run: cd dist && sha256sum -c SHA256SUMS.txt
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-dc-ai-${{ env.TAG_NAME }}
+          path: dist/*
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG_NAME }}
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+
+      - name: Write release summary
+        shell: bash
+        run: |
+          {
+            echo "### Released ${TAG_NAME}"
+            echo
+            echo "| Artifact | Size | SHA-256 |"
+            echo "| --- | --- | --- |"
+            while read -r sum file; do
+              size="$(du -h "dist/${file}" | cut -f1)"
+              echo "| \`${file}\` | ${size} | \`${sum}\` |"
+            done < dist/SHA256SUMS.txt
+          } >> "$GITHUB_STEP_SUMMARY"

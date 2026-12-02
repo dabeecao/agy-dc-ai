@@ -1394,6 +1394,18 @@ const HTML = `<!DOCTYPE html>
           </button>
         </div>
       </div>
+      <div id="alert-update" class="notice hidden" role="status">
+        <div class="notice-body">
+          <div class="notice-title" id="alert-update-title">Update available</div>
+          <div class="notice-text" id="alert-update-text">Run <code>agy-dc-ai update</code> in a terminal to install.</div>
+        </div>
+        <div class="notice-actions">
+          <a class="btn btn-sm hidden" id="alert-update-link" href="#" target="_blank" rel="noopener">Release notes</a>
+          <button type="button" class="icon-btn sm" id="btn-dismiss-update" title="Dismiss" aria-label="Dismiss update notice">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- MODELS -->
@@ -1416,17 +1428,19 @@ const HTML = `<!DOCTYPE html>
       <div class="card">
         <div class="ch"><span class="ch-title" id="account-heading" tabindex="-1">DC AI account</span><span id="acct-badge"></span></div>
         <div class="mut dc-hero" style="margin-bottom:10px;">
-          <span>DC AI gateway (OpenAI-compatible: Chat Completions or Responses). Get an API key at <a href="https://dc-ai.dabeecao.org" target="_blank" rel="noopener">dc-ai.dabeecao.org</a>.</span>
+          <span>DC AI gateway (Responses, Chat Completions, Anthropic Messages, or Google Gemini). Get an API key at <a href="https://dc-ai.dabeecao.org" target="_blank" rel="noopener">dc-ai.dabeecao.org</a>.</span>
           <span>The key is stored only in the local 0600 vault and never shown again.</span>
         </div>
         <div class="grid-1">
           <div class="field"><label for="acct-url">Base URL</label><input type="text" id="acct-url" placeholder="https://dc-ai.dabeecao.org/v1" autocomplete="off" /></div>
           <div class="field"><label for="acct-key">API key</label><input type="password" id="acct-key" placeholder="sk-…" autocomplete="off" /></div>
           <div class="field">
-            <label for="acct-api">Endpoint</label>
+            <label for="acct-api">Wire protocol</label>
             <select id="acct-api">
-              <option value="openai-compatible">Chat Completions (/v1/chat/completions)</option>
-              <option value="openai-responses">Responses (/v1/responses)</option>
+              <option value="openai-responses">OpenAI Responses (/v1/responses)</option>
+              <option value="openai-completions">OpenAI Chat Completions (/v1/chat/completions)</option>
+              <option value="anthropic-messages">Anthropic Messages (/v1/messages)</option>
+              <option value="google-generative-ai">Google Gemini (/v1beta/models)</option>
             </select>
             <div class="mut" style="margin-top:4px;">Used for every DC AI model. Changes apply immediately.</div>
           </div>
@@ -1531,6 +1545,18 @@ const HTML = `<!DOCTYPE html>
       </div>
 
       <div class="card">
+        <div class="ch"><span class="ch-title">Catalog &amp; network</span></div>
+        <div class="toggle-row">
+          <div><div class="toggle-label">Enrich capabilities from models.dev</div><div class="mut">On: refine vision and token limits from the public models.dev catalog. Off: use DC AI gateway metadata only.</div></div>
+          <label class="switch"><input type="checkbox" id="cat-modelsdev" class="cfg" checked aria-label="Enrich capabilities from models.dev" /><span class="switch-track" aria-hidden="true"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div><div class="toggle-label">Allow private / LAN gateway address</div><div class="mut">Turn on only if you self-host the gateway on a private IP (HTTP). Leave off for public HTTPS gateways.</div></div>
+          <label class="switch"><input type="checkbox" id="srv-lan" class="cfg" aria-label="Allow private or LAN gateway address" /><span class="switch-track" aria-hidden="true"></span></label>
+        </div>
+      </div>
+
+      <div class="card">
         <div class="ch"><span class="ch-title">Guardrails</span></div>
         <div class="grid-2">
           <div class="field"><label for="gd-rpm">Max requests / min</label><input type="number" id="gd-rpm" class="cfg" min="0" max="10000" /></div>
@@ -1557,6 +1583,18 @@ const HTML = `<!DOCTYPE html>
           <button type="button" class="btn btn-danger btn-sm" id="btn-agy-remove">Remove integration</button>
         </div>
       </div>
+
+      <div class="card">
+        <div class="ch">
+          <span class="ch-title">Updates</span>
+          <span class="badge b-gray" id="upd-current">v—</span>
+        </div>
+        <div id="upd-status" class="mut">Checking GitHub Releases…</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
+          <button type="button" class="btn btn-sm" id="btn-check-update">Check for updates</button>
+          <span class="mut">Install via <code>agy-dc-ai update</code></span>
+        </div>
+      </div>
     </section>
   </main>
 </div>
@@ -1573,6 +1611,7 @@ const state = {
   feedQF: '', feedSearch: '', restartHint: false, lastFormSig: '',
   acctApiDirty: false,
   billing: null, billingErr: '', billingHasKey: true, billingLoading: false, billingAt: 0,
+  update: null, updateErr: '', updateCheckedAt: '', updateLoading: false, updateDismissed: false,
 };
 
 const $ = (s) => document.querySelector(s);
@@ -1699,6 +1738,7 @@ function renderAll(background) {
   renderActivity();
   if (!state.dirty) renderSettings();
   renderSyncBox();
+  renderUpdate();
 }
 
 function renderAlerts() {
@@ -1728,7 +1768,16 @@ function renderAlerts() {
     $('#btn-pending-apply').textContent = state.dirty ? 'Save & Apply' : 'Apply now';
   }
   $('#alert-restart').classList.toggle('hidden', !state.restartHint);
-  const any = ['#alert-offline', '#alert-welcome', '#alert-pending', '#alert-restart'].some((s) => !$(s).classList.contains('hidden'));
+  const showUpdate = !state.offline && !!(state.update?.updateAvailable) && !state.updateDismissed;
+  $('#alert-update').classList.toggle('hidden', !showUpdate);
+  if (showUpdate) {
+    $('#alert-update-title').textContent = 'Update available: ' + (state.update.currentVersion || '') + ' → ' + (state.update.latestVersion || '');
+    const safeUrl = safeHTTPSUrl(state.update.releaseUrl);
+    const link = $('#alert-update-link');
+    if (safeUrl) { link.href = safeUrl; link.classList.remove('hidden'); }
+    else { link.removeAttribute('href'); link.classList.add('hidden'); }
+  }
+  const any = ['#alert-offline', '#alert-welcome', '#alert-pending', '#alert-restart', '#alert-update'].some((s) => !$(s).classList.contains('hidden'));
   $('#alerts').classList.toggle('hidden', !any);
 }
 
@@ -1774,13 +1823,25 @@ function renderCatalog() {
   host.querySelectorAll('.cat-test').forEach((b) => { b.onclick = () => runProbe(b.dataset.m, b); });
 }
 
+const API_LABELS = {
+  'openai-responses': 'OpenAI Responses',
+  'openai-completions': 'OpenAI Chat Completions',
+  'anthropic-messages': 'Anthropic Messages',
+  'google-generative-ai': 'Google Gemini',
+};
+function normalizeUiApi(api) {
+  if (!api) return 'openai-responses';
+  if (api === 'openai-compatible') return 'openai-completions';
+  return API_LABELS[api] ? api : 'openai-responses';
+}
 async function setProviderAPI(api) {
   const p = provider();
-  if (!p || p.api === api) { state.acctApiDirty = false; return; }
+  const norm = normalizeUiApi(api);
+  if (!p || normalizeUiApi(p.api) === norm) { state.acctApiDirty = false; return; }
   const prev = p.api;
-  p.api = api;
-  try { await saveConfig(); state.acctApiDirty = false; toast('Endpoint: ' + (api === 'openai-responses' ? 'Responses' : 'Chat Completions')); }
-  catch (e) { p.api = prev; $('#acct-api').value = prev || 'openai-compatible'; toast(e.message, 'err'); }
+  p.api = norm;
+  try { await saveConfig(); state.acctApiDirty = false; toast('Protocol: ' + (API_LABELS[norm] || norm)); }
+  catch (e) { p.api = prev; $('#acct-api').value = normalizeUiApi(prev); toast(e.message, 'err'); }
 }
 
 async function toggleModel(mid, enabled, el) {
@@ -1817,7 +1878,7 @@ function renderAccount(background) {
   const urlEl = $('#acct-url');
   if (!background || document.activeElement !== urlEl) urlEl.value = p?.baseUrl || DEFAULT_BASE;
   $('#acct-key').placeholder = p?.apiKey ? ('Saved: ' + p.apiKey + ' (leave blank to keep)') : 'sk-…';
-  if (!state.acctApiDirty && document.activeElement !== $('#acct-api')) $('#acct-api').value = p?.api === 'openai-responses' ? 'openai-responses' : 'openai-compatible';
+  if (!state.acctApiDirty && document.activeElement !== $('#acct-api')) $('#acct-api').value = normalizeUiApi(p?.api);
   const hdr = $('#acct-headers');
   if (document.activeElement !== hdr && !background) {
     hdr.value = Object.entries(p?.customHeaders || {}).map(([k, v]) => k + ': ' + v).join('\\n');
@@ -1841,7 +1902,7 @@ function accountPayload() {
   return {
     providerId: PROVIDER_ID,
     baseUrl: $('#acct-url').value.trim() || DEFAULT_BASE,
-    api: $('#acct-api').value || 'openai-compatible',
+    api: normalizeUiApi($('#acct-api').value),
     auth: 'bearer',
     apiKey: $('#acct-key').value.trim(),
     customHeaders: parseHeaders(),
@@ -1998,9 +2059,11 @@ function visionModelRefs() {
 }
 function renderSettings() {
   const c = state.config;
-  const sig = JSON.stringify([c.guardrails, c.vision, c.antigravity, c.server?.port, visionModelRefs()]);
+  const sig = JSON.stringify([c.guardrails, c.vision, c.catalog, c.antigravity, c.server, visionModelRefs()]);
   if (sig === state.lastFormSig) return;
   state.lastFormSig = sig;
+  $('#cat-modelsdev').checked = c.catalog?.useModelsDev !== false;
+  $('#srv-lan').checked = !!c.server?.allowInsecureLan;
   const g = c.guardrails || {};
   $('#gd-rpm').value = g.maxRequestsPerMinute ?? '';
   $('#gd-concurrent').value = g.maxConcurrent ?? '';
@@ -2027,7 +2090,8 @@ function collectSettings() {
     maxRequestsPerMinute: num('#gd-rpm'), maxConcurrent: num('#gd-concurrent'),
     maxRetries: num('#gd-retries'),
   });
-  c.server = Object.assign({}, c.server, { port: num('#srv-port') || c.server.port });
+  c.catalog = Object.assign({}, c.catalog, { useModelsDev: $('#cat-modelsdev').checked });
+  c.server = Object.assign({}, c.server, { port: num('#srv-port') || c.server.port, allowInsecureLan: $('#srv-lan').checked });
   c.vision = { autoRoute: $('#vs-route').checked, model: $('#vs-model').value };
   c.antigravity = Object.assign({}, c.antigravity, {
     modelPrefix: $('#agy-prefix').value, settingsPath: $('#agy-settings-path').value.trim(),
@@ -2056,6 +2120,70 @@ async function applySync(action) {
   if (settingsChanged(r)) state.restartHint = true;
   toast(action === 'remove' ? 'Removed DC AI from Antigravity' : 'Antigravity integration applied');
   await loadAll(false);
+}
+
+/* ---------- Updates ---------- */
+function safeHTTPSUrl(u) { return (typeof u === 'string' && /^https:\/\/\S+$/i.test(u.trim())) ? u.trim() : ''; }
+
+async function checkUpdate(force = false) {
+  if (state.updateLoading) return;
+  state.updateLoading = true;
+  const btn = $('#btn-check-update');
+  const oldLabel = btn ? btn.textContent : '';
+  if (force && btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+  try {
+    const r = await api('/api/update', force ? 'POST' : 'GET', force ? {} : undefined);
+    state.updateCheckedAt = r.checkedAt || '';
+    if (r.ok) {
+      state.update = r;
+      state.updateErr = '';
+      if (force) {
+        if (r.updateAvailable) {
+          state.updateDismissed = false;
+          toast('Update available: ' + (r.currentVersion || '') + ' → ' + (r.latestVersion || ''));
+        } else {
+          toast('Already up to date (' + (r.currentVersion || 'latest') + ')');
+        }
+      }
+    } else {
+      state.updateErr = r.error || 'Update check failed';
+      if (force) toast(state.updateErr, 'err');
+    }
+  } catch (e) {
+    state.updateErr = e.message || String(e);
+    if (force) toast(state.updateErr, 'err');
+  } finally {
+    state.updateLoading = false;
+    if (force && btn) { btn.disabled = false; btn.textContent = oldLabel; }
+  }
+  renderAlerts();
+  renderUpdate();
+}
+
+function renderUpdate() {
+  const curRaw = state.update?.currentVersion || state.overview?.version || '';
+  const curLabel = curRaw ? (curRaw.startsWith('v') ? curRaw : 'v' + curRaw) : 'v—';
+  const curBadge = $('#upd-current');
+  if (curBadge) curBadge.textContent = curLabel;
+  const box = $('#upd-status');
+  if (!box) return;
+  const checkedSuffix = state.updateCheckedAt ? ' · Checked ' + when(state.updateCheckedAt) : '';
+  if (state.updateErr) {
+    box.innerHTML = '<span class="badge b-warn">Check failed</span> ' + esc(state.updateErr) + esc(checkedSuffix);
+    return;
+  }
+  const u = state.update;
+  if (!u || !u.ok) {
+    box.textContent = state.offline ? 'Gateway offline.' : 'Not checked yet.';
+    return;
+  }
+  const safeUrl = safeHTTPSUrl(u.releaseUrl);
+  const link = safeUrl ? ' · <a href="' + esc(safeUrl) + '" target="_blank" rel="noopener">Release notes</a>' : '';
+  if (u.updateAvailable) {
+    box.innerHTML = '<span class="badge b-primary">Update available</span> <strong>' + esc(u.latestVersion || '') + '</strong>' + link + esc(checkedSuffix);
+  } else {
+    box.innerHTML = '<span class="badge b-ok">Up to date</span> Latest: <strong>' + esc(u.latestVersion || curLabel) + '</strong>' + link + esc(checkedSuffix);
+  }
 }
 
 /* ---------- Quota & billing (DC AI gateway) ---------- */
@@ -2161,6 +2289,7 @@ function init() {
   $('#btn-retry-offline').onclick = () => loadAll(false);
   $('#btn-welcome-connect').onclick = () => { setTab('account'); $('#acct-key').focus(); };
   $('#btn-dismiss-restart').onclick = () => { state.restartHint = false; renderAlerts(); };
+  $('#btn-dismiss-update').onclick = () => { state.updateDismissed = true; renderAlerts(); };
   $$('#tabs .tab').forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
   $('#model-search').oninput = (e) => { state.modelSearch = e.target.value; renderCatalog(); };
   $('#btn-refresh-models').onclick = withBusy($('#btn-refresh-models'), 'Refreshing…', refreshModels);
@@ -2186,7 +2315,9 @@ function init() {
   $$('#feed-qf .seg-btn').forEach((b) => { b.onclick = () => { state.feedQF = b.dataset.q; $$('#feed-qf .seg-btn').forEach((x) => x.classList.toggle('active', x === b)); renderActivity(); }; });
   $('#feed-search').oninput = (e) => { state.feedSearch = e.target.value; renderActivity(); };
   $('#btn-bill-refresh').onclick = () => loadBilling(true);
+  $('#btn-check-update').onclick = () => checkUpdate(true);
   loadAll(false);
+  checkUpdate(false);
   setInterval(() => { loadAll(true); if (state.tab === 'usage') loadBilling(false); }, 3500);
 }
 init();
@@ -2209,6 +2340,8 @@ app.api('/api/models', post('/api/v1/providers/models', 25000), 'POST');
 app.api('/api/dcai/refresh', post('/api/v1/dcai/refresh', 30000), 'POST');
 app.api('/api/dcai/billing', () => proxyGateway('/api/v1/dcai/billing', {}, 15000), 'GET');
 app.api('/api/dcai/billing', () => proxyGateway('/api/v1/dcai/billing?force=1', { method: 'POST', body: '{}' }, 15000), 'POST');
+app.api('/api/update', () => proxyGateway('/api/v1/update', {}, 15000), 'GET');
+app.api('/api/update', () => proxyGateway('/api/v1/update?force=1', { method: 'POST', body: '{}' }, 15000), 'POST');
 app.api('/api/antigravity/sync', post('/api/v1/antigravity/sync'), 'POST');
 app.api('/api/metrics/reset', post('/api/v1/metrics/reset'), 'POST');
 

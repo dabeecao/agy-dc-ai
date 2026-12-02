@@ -21,16 +21,23 @@
 
    - Responses: streamed `reasoning_content`/`reasoning` → Gemini `thought` parts, tool calls emitted in index order with a base64 placeholder `thoughtSignature`, usage incl. `prompt_tokens_details.cached_tokens` / `prompt_cache_hit_tokens`.
 
-### A2. Endpoint selection (`internal/protocol/responses.go`)
+### A2. Endpoint & wire protocol selection (`internal/protocol/responses.go`, `anthropic.go`, `google.go`)
 
-The provider's `api` picks `/v1/chat/completions` (`openai-compatible`) or `/v1/responses` (`openai-responses`) for every model. The Responses translator emits `instructions`, `input` items (`message`, `function_call`, `function_call_output`, `input_image`), `reasoning.effort` (+ `summary: "auto"`), and the Claude `thinking`/`output_config` extras; it streams `response.output_text.delta` / `response.reasoning_*` deltas and emits function calls from `response.output_item.done` (falling back to the `response.completed` payload). Probes (`/api/v1/providers/test*`) use the same selection and report `endpoint`.
+The provider's `api` picks one of all four `dsh-dc-ai-api` wire protocols for every model:
+- `openai-responses` (default, `/v1/responses` + `Authorization: Bearer`) — emits `instructions`, `input` items (`message`, `function_call`, `function_call_output`, `input_image`), `reasoning.effort` (+ `summary: "auto"`), and Claude `thinking`/`output_config` extras.
+- `openai-completions` (legacy alias `openai-compatible`, `/v1/chat/completions` + `Authorization: Bearer`) — classic Chat Completions translation.
+- `anthropic-messages` (`/v1/messages` + `x-api-key` + `anthropic-version: 2023-06-01`) — native Anthropic Messages blocks (`text`, `image`, `tool_use`, `tool_result`, `thinking`/`output_config`).
+- `google-generative-ai` (`/v1beta/models/<id>:generateContent` / `:streamGenerateContent?alt=sse` + `x-goog-api-key`) — strips synthetic bridge signatures on outbound contents, forwards `thinkingConfig.thinkingLevel`/`thinkingBudget` using the model's full vendor ladder (`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`/`XHIGH`/`MAX`), and preserves native streaming.
 
-### B. DC AI catalog (`internal/dcai/catalog.go`)
+Probes (`/api/v1/providers/test*`) use the same selection and report `endpoint` (`responses`, `chat`, `anthropic`, `gemini`).
 
-- `FetchModels` → `GET {baseUrl}/models` (Bearer), drops non-chat ids (embeddings, TTS/STT, image/video generation).
-- `ToModelConfig` infers, in priority order: gateway metadata (`supports_thinking`, `supports_tools`, `reasoning_options`, `default_reasoning_effort`, `context_length`, `max_output_tokens`, `modalities`, `supported_endpoints`) → dc-ai-copilot's curated per-model table (`getKnownThinkingCapability`) → its vendor ladders (`reasoningLadders.ts`) → keyword heuristics. Models whose `supported_endpoints` exclude chat/responses (image generation) are skipped.
-- The catalog exposes every effort of the ladder as a thinking level (plus `none` when the model can disable thinking), with the model's default effort pre-selected. Variant slots use `MODEL_PLACEHOLDER_M334…M1650`.
-- `MergeModels` keeps user `enabled`, alias, roles, tags and endpoint override across refreshes; reasoning capabilities are re-inferred each refresh.
+### B. DC AI catalog & `models.dev` enrichment (`internal/dcai/catalog.go`, `internal/dcai/modelsdev.go`)
+
+- `FetchModelsForAPI` → reads `/v1beta/models` (`x-goog-api-key`) for Google or `/v1/models` → `/models` (`x-api-key` or `Authorization: Bearer`) for Anthropic/OpenAI, dropping non-chat ids and image-only `supported_endpoints` / `models.dev` output modalities.
+- `FetchModelsDev` → fetches and caches `https://models.dev/api.json` (6h TTL + ETag, strict HTTPS/non-private redirect validation, toggleable via `catalog.useModelsDev`), normalizing dotted/underscored model IDs (`deepseek-v4.1-flash` ↔ `deepseek-v4-1-flash`).
+- `ToModelConfigWithCatalog` infers capabilities in priority order matching `dsh-dc-ai-api`: gateway metadata → `models.dev` modalities/limits/reasoning → vendor ladders (`familyEfforts`, `modelEffortOverrides`, `geminiLevels`) → keyword heuristics.
+- `AdaptEffortsForAPI` normalizes vendor ladders uniformly across all four wire protocols without dropping `xhigh`/`max` on `google-generative-ai`. Variant slots use `MODEL_PLACEHOLDER_M334…M1650`.
+- `MergeModels` keeps user `enabled`, alias, roles, tags and display name across refreshes; reasoning capabilities are re-inferred each refresh.
 
 ### B2. Quota & billing (`internal/dcai/billing.go`, `internal/server/billing.go`)
 

@@ -1,6 +1,9 @@
 package dcai
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
@@ -23,6 +26,18 @@ func TestParseModelListFiltersNonChatAndDedupes(t *testing.T) {
 	}
 }
 
+func TestParseModelListSupportsGoogleFormat(t *testing.T) {
+	items, err := ParseModelList([]byte(`{"models":[
+		{"name":"models/gemini-4-neon","displayName":"Gemini 4 Neon"},
+		{"name":"models/imagen-4","displayName":"Imagen 4"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "gemini-4-neon" {
+		t.Fatalf("expected gemini-4-neon only, got %+v", items)
+	}
+}
+
 func TestToModelConfigInfersCapabilities(t *testing.T) {
 	cases := []struct {
 		id         string
@@ -33,15 +48,18 @@ func TestToModelConfigInfersCapabilities(t *testing.T) {
 		canDisable bool
 		vision     bool
 	}{
-		{"claude-opus-4-6", true, config.ReasoningFormatClaudeAdaptive, []string{"low", "medium", "high", "max"}, "high", true, true},
+		{"claude-opus-4-6", true, config.ReasoningFormatClaudeAdaptive, []string{"low", "medium", "high", "max"}, "high", false, true},
 		{"anthropic/claude-opus-4-7", true, config.ReasoningFormatClaudeAdaptive, []string{"low", "medium", "high", "xhigh", "max"}, "high", false, true},
-		{"claude-sonnet-4-5", true, config.ReasoningFormatClaudeManual, []string{"low", "medium", "high", "max"}, "high", true, true},
+		{"claude-sonnet-4-5", true, config.ReasoningFormatClaudeManual, []string{"low", "medium", "high", "max"}, "high", false, true},
 		{"deepseek-v4-flash", true, config.ReasoningFormatThinking, []string{"low", "high", "max"}, "high", true, false},
+		{"deepseek-v4.1-flash", true, config.ReasoningFormatThinking, []string{"low", "high", "max"}, "high", true, false},
 		{"mistral-small-latest", true, config.ReasoningFormatEffort, []string{"high"}, "high", true, true},
 		{"gemini-3.6-flash", true, config.ReasoningFormatThinking, []string{"minimal", "low", "medium", "high"}, "medium", false, true},
-		{"gpt-5.6-luna", true, config.ReasoningFormatThinking, []string{"low", "medium", "high", "xhigh", "max"}, "medium", true, true},
-		{"deepseek-v4.1-flash", true, config.ReasoningFormatThinking, []string{"low", "high", "max"}, "low", true, true},
+		{"gemini-4-neon", true, config.ReasoningFormatThinking, []string{"low", "medium", "high", "xhigh"}, "high", false, true},
+		{"gpt-5.6-luna", true, config.ReasoningFormatThinking, []string{"low", "medium", "high", "xhigh", "max"}, "medium", false, true},
 		{"glm-5.3-flash", true, config.ReasoningFormatThinking, []string{"low", "high", "max"}, "low", false, true},
+		{"grok-4.5", true, config.ReasoningFormatThinking, []string{"low", "medium", "high"}, "medium", false, true},
+		{"grok-4.6", true, config.ReasoningFormatThinking, []string{"low", "medium", "high", "xhigh"}, "medium", false, true},
 		{"gpt-4o", false, "", nil, "", false, true},
 	}
 	for _, tc := range cases {
@@ -57,7 +75,7 @@ func TestToModelConfigInfersCapabilities(t *testing.T) {
 		}
 		if m.Thinking.Format != tc.format || !reflect.DeepEqual(m.Thinking.Efforts, tc.efforts) ||
 			m.Thinking.DefaultLevel != tc.def || m.Thinking.CanDisable != tc.canDisable {
-			t.Fatalf("%s: thinking=%+v", tc.id, m.Thinking)
+			t.Fatalf("%s: thinking=%+v (want format=%s efforts=%v def=%s canDisable=%v)", tc.id, m.Thinking, tc.format, tc.efforts, tc.def, tc.canDisable)
 		}
 	}
 }
@@ -73,6 +91,62 @@ func TestToModelConfigPrefersGatewayMetadata(t *testing.T) {
 	}
 	if !reflect.DeepEqual(m.Thinking.Efforts, []string{"low", "high"}) || m.Thinking.DefaultLevel != "low" || !m.Thinking.CanDisable {
 		t.Fatalf("unexpected thinking: %+v", m.Thinking)
+	}
+}
+
+func TestAdaptEffortsForGoogleProtocol(t *testing.T) {
+	// google-generative-ai preserves the full vendor ladder including xhigh and max.
+	got, canDisable := AdaptEffortsForAPI([]string{"low", "medium", "high", "xhigh"}, false, config.APIGoogle)
+	if !reflect.DeepEqual(got, []string{"low", "medium", "high", "xhigh"}) || canDisable {
+		t.Fatalf("unexpected google adaptation: %v canDisable=%v", got, canDisable)
+	}
+	full, canDisableFull := AdaptEffortsForAPI([]string{"low", "medium", "high", "xhigh", "max"}, true, config.APIGoogle)
+	if !reflect.DeepEqual(full, []string{"low", "medium", "high", "xhigh", "max"}) || !canDisableFull {
+		t.Fatalf("expected full ladder preserved on google protocol, got %v canDisable=%v", full, canDisableFull)
+	}
+}
+
+func TestProtocolURLsAndAuthHeaders(t *testing.T) {
+	if got := ResolveRouteBaseURL("https://dc-ai.dabeecao.org/v1", config.APIAnthropic); got != "https://dc-ai.dabeecao.org" {
+		t.Fatalf("anthropic root = %q", got)
+	}
+	if got := ResolveRouteBaseURL("https://dc-ai.dabeecao.org/v1", config.APIGoogle); got != "https://dc-ai.dabeecao.org/v1beta" {
+		t.Fatalf("google root = %q", got)
+	}
+	if got := AnthropicMessagesURL("https://dc-ai.dabeecao.org/v1"); got != "https://dc-ai.dabeecao.org/v1/messages" {
+		t.Fatalf("anthropic url = %q", got)
+	}
+	if got := GeminiGenerateURL("https://dc-ai.dabeecao.org/v1", "gemini-4-neon", true); got != "https://dc-ai.dabeecao.org/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse" {
+		t.Fatalf("gemini stream url = %q", got)
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			if r.Header.Get("x-api-key") != "sk-ant" || r.Header.Get("anthropic-version") != "2023-06-01" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-opus-4-6"}]}`))
+		case "/v1beta/models":
+			if r.Header.Get("x-goog-api-key") != "sk-gem" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-4-neon"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	antModels, err := FetchModelsForAPI(context.Background(), ts.Client(), ts.URL, "sk-ant", config.APIAnthropic)
+	if err != nil || len(antModels) != 1 || antModels[0].ID != "claude-opus-4-6" {
+		t.Fatalf("anthropic listing failed: %+v err=%v", antModels, err)
+	}
+	gemModels, err := FetchModelsForAPI(context.Background(), ts.Client(), ts.URL, "sk-gem", config.APIGoogle)
+	if err != nil || len(gemModels) != 1 || gemModels[0].ID != "gemini-4-neon" {
+		t.Fatalf("google listing failed: %+v err=%v", gemModels, err)
 	}
 }
 

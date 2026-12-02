@@ -28,7 +28,7 @@ func cmdLogin(args []string) error {
 	apiKeyFlag := fs.String("api-key", "", "DC AI API key literal (prefer --api-key-env or the interactive prompt)")
 	apiKeyEnv := fs.String("api-key-env", "", "Environment variable holding the DC AI API key (e.g. DC_AI_API_KEY)")
 	baseURL := fs.String("base-url", "", "DC AI base URL (default "+config.DefaultBaseURL+")")
-	apiFlag := fs.String("api", "", "Default endpoint: chat (/v1/chat/completions) or responses (/v1/responses)")
+	apiFlag := fs.String("api", "", "Wire protocol: openai-responses, openai-completions, anthropic-messages, or google-generative-ai")
 	enableNew := fs.Bool("enable-all", true, "Enable every fetched model (false: add them disabled)")
 	syncFlag := fs.Bool("sync", true, "Apply Antigravity sync after saving")
 	jsonOut := fs.Bool("json", false, "Emit JSON output")
@@ -49,8 +49,8 @@ func cmdLogin(args []string) error {
 	}
 	if strings.TrimSpace(*apiFlag) != "" {
 		api := config.NormalizeAPIType(*apiFlag)
-		if api != config.APIChat && api != config.APIResponses {
-			return fmt.Errorf("--api must be chat or responses (got %q)", *apiFlag)
+		if !config.IsSupportedAPI(api) {
+			return fmt.Errorf("--api must be openai-responses, openai-completions, anthropic-messages, or google-generative-ai (got %q)", *apiFlag)
 		}
 		prov.API = api
 	}
@@ -94,7 +94,7 @@ func cmdModels(args []string) error {
 		return refreshAndReport(store, prov, *enableNew, *syncFlag, *jsonOut)
 	case "endpoint", "api":
 		if len(positional) != 1 {
-			return errors.New("usage: agy-dc-ai models endpoint <chat|responses>")
+			return errors.New("usage: agy-dc-ai models endpoint <openai-responses|openai-completions|anthropic-messages|google-generative-ai>")
 		}
 		return setEndpoint(store, positional[0])
 	case "enable", "disable":
@@ -124,17 +124,14 @@ func parseInterspersed(fs *flag.FlagSet, args []string) []string {
 }
 
 func endpointLabel(api string) string {
-	if config.NormalizeAPIType(api) == config.APIResponses {
-		return "responses"
-	}
-	return "chat"
+	return config.NormalizeAPIType(api)
 }
 
 // setEndpoint sets the DC AI endpoint used for every model.
 func setEndpoint(store *config.Store, value string) error {
 	api := config.NormalizeAPIType(value)
-	if api != config.APIChat && api != config.APIResponses {
-		return fmt.Errorf("endpoint must be chat or responses (got %q)", value)
+	if !config.IsSupportedAPI(api) {
+		return fmt.Errorf("endpoint must be openai-responses, openai-completions, anthropic-messages, or google-generative-ai (got %q)", value)
 	}
 	cfg := store.Get()
 	found := false
@@ -196,13 +193,24 @@ func refreshAndReport(store *config.Store, prov config.ProviderConfig, enableNew
 	if prov.AuthType != "none" {
 		key = prov.APIKey.Expose()
 	}
-	items, err := dcai.FetchModels(ctx, &http.Client{Timeout: 25 * time.Second}, prov.BaseURL, key)
+	items, err := dcai.FetchModelsForAPI(ctx, &http.Client{Timeout: 25 * time.Second}, prov.BaseURL, key, prov.API)
 	if err != nil {
 		return errors.New(config.RedactText(err.Error(), prov.APIKey))
 	}
+	var idx *dcai.ModelsDevIndex
+	if store.Get().UseModelsDev() {
+		idx, _ = dcai.FetchModelsDev(ctx, nil)
+	}
 	fetched := make([]config.ModelConfig, 0, len(items))
 	for _, it := range items {
-		fetched = append(fetched, dcai.ToModelConfig(it))
+		var dev *dcai.ModelsDevRecord
+		if idx != nil {
+			dev = idx.Lookup(it.ID)
+		}
+		if dcai.IsImageModel(it, dev) {
+			continue
+		}
+		fetched = append(fetched, dcai.ToModelConfigWithCatalog(it, dev))
 	}
 	cfg, err := server.ApplyRefreshedModels(store, prov, fetched, enableNew)
 	if err != nil {

@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -20,23 +24,34 @@ jobs:
         with:
           go-version: "1.26"
           cache: true
-      - name: Sync embedded plugin
+      - name: Verify embedded plugin is in sync
+        if: runner.os != 'Windows'
         shell: bash
         run: |
-          rm -rf internal/plugin/dist
-          mkdir -p internal/plugin/dist
-          cp -r plugin/. internal/plugin/dist/
+          if ! diff -ru plugin internal/plugin/dist; then
+            echo "internal/plugin/dist is out of sync with plugin/. Run 'make sync-plugin' and commit." >&2
+            exit 1
+          fi
       - name: Vet
         run: go vet ./...
       - name: Test
         run: go test -race -count=1 ./...
       - name: JS syntax
-        run: |
-          node --check plugin/sidecars/dcai_studio/main.mjs
+        run: node --check plugin/sidecars/dcai_studio/main.mjs
       - name: Shell syntax
         if: runner.os != 'Windows'
+        shell: bash
+        run: bash -n install.sh
+      - name: PowerShell syntax
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          bash -n install.sh
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path install.ps1), [ref]$null, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
 
   cross-build:
     runs-on: ubuntu-latest
@@ -48,3 +63,12 @@ jobs:
           cache: true
       - name: Cross-compile all platforms
         run: make cross
+      - name: Verify SHA-256 checksums
+        run: cd dist && sha256sum -c SHA256SUMS.txt
+      - name: Upload cross-build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-dc-ai-dist-${{ github.sha }}
+          path: dist/*
+          retention-days: 14
+          if-no-files-found: error

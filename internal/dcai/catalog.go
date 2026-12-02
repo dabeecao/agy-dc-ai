@@ -1,7 +1,7 @@
-// Package dcai knows how to talk to the DC AI OpenAI-compatible gateway
-// (https://dc-ai.dabeecao.org/v1): listing models and inferring per-model
-// capabilities (vision, reasoning ladders, reasoning wire format) the same way
-// the dc-ai-copilot VS Code extension does.
+// Package dcai knows how to talk to the DC AI gateway
+// (https://dc-ai.dabeecao.org/v1): listing models across all 4 supported
+// protocols and inferring per-model capabilities (vision, reasoning ladders,
+// reasoning wire format) aligned with dsh-dc-ai-api.
 package dcai
 
 import (
@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -17,7 +18,7 @@ import (
 	"agy-dc-ai/internal/config"
 )
 
-// ModelItem is one entry of the DC AI `/v1/models` response. DC AI forwards
+// ModelItem is one entry of the DC AI `/models` response. DC AI forwards
 // optional capability metadata from upstream vendors; everything except ID is
 // best-effort.
 type ModelItem struct {
@@ -43,7 +44,8 @@ type ModelItem struct {
 }
 
 type modalities struct {
-	Input []string `json:"input,omitempty"`
+	Input  []string `json:"input,omitempty"`
+	Output []string `json:"output,omitempty"`
 }
 
 type modelList struct {
@@ -51,7 +53,42 @@ type modelList struct {
 	Models []ModelItem `json:"models"`
 }
 
-// ModelsURL returns the `/models` URL for a DC AI base URL.
+var reTrailingVersion = regexp.MustCompile(`^(.*?)/(v1(?:beta|alpha)?\d*)$`)
+
+// SplitVersion splits a gateway base URL into its root and optional trailing
+// version segment (e.g. /v1 or /v1beta).
+func SplitVersion(baseURL string) (root, version string) {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if b == "" {
+		b = config.DefaultBaseURL
+	}
+	lower := strings.ToLower(b)
+	m := reTrailingVersion.FindStringSubmatchIndex(lower)
+	if m == nil || m[3] == 0 {
+		return b, ""
+	}
+	return b[:m[3]], lower[m[4]:m[5]]
+}
+
+// ResolveRouteBaseURL returns the canonical endpoint root for a wire protocol.
+// Idempotent: resolving an already-resolved root yields the same string.
+func ResolveRouteBaseURL(baseURL, api string) string {
+	normAPI := config.NormalizeAPIType(api)
+	root, ver := SplitVersion(baseURL)
+	switch normAPI {
+	case config.APIGoogle:
+		return root + "/v1beta"
+	case config.APIAnthropic:
+		return root
+	default:
+		if ver == "v1" {
+			return root + "/v1"
+		}
+		return root + "/v1"
+	}
+}
+
+// ModelsURL returns the default `/v1/models` URL for a DC AI base URL.
 func ModelsURL(baseURL string) string {
 	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if b == "" {
@@ -62,11 +99,30 @@ func ModelsURL(baseURL string) string {
 		return b
 	case strings.HasSuffix(b, "/chat/completions"):
 		return strings.TrimSuffix(b, "/chat/completions") + "/models"
+	case strings.HasSuffix(b, "/responses"):
+		return strings.TrimSuffix(b, "/responses") + "/models"
 	case HasVersionSuffix(b):
 		return b + "/models"
 	default:
 		return b + "/v1/models"
 	}
+}
+
+// ModelsURLsForAPI returns the candidate model-listing URLs for api, matching
+// dsh-dc-ai-api's fetchEndpointModels contract.
+func ModelsURLsForAPI(baseURL, api string) []string {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if b == "" {
+		b = config.DefaultBaseURL
+	}
+	if strings.HasSuffix(b, "/models") {
+		return []string{b}
+	}
+	root, _ := SplitVersion(b)
+	if config.NormalizeAPIType(api) == config.APIGoogle {
+		return []string{root + "/v1beta/models"}
+	}
+	return []string{root + "/v1/models", root + "/models"}
 }
 
 // ChatCompletionsURL returns the `/chat/completions` URL for a DC AI base URL.
@@ -103,6 +159,30 @@ func ResponsesURL(baseURL string) string {
 	}
 }
 
+// AnthropicMessagesURL returns the `/v1/messages` URL for a DC AI base URL.
+func AnthropicMessagesURL(baseURL string) string {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if b == "" {
+		b = config.DefaultBaseURL
+	}
+	if strings.HasSuffix(b, "/messages") {
+		return b
+	}
+	root, _ := SplitVersion(b)
+	return root + "/v1/messages"
+}
+
+// GeminiGenerateURL returns the `/v1beta/models/<id>:<action>` URL for a DC AI base URL.
+func GeminiGenerateURL(baseURL, modelID string, stream bool) string {
+	root, _ := SplitVersion(baseURL)
+	action := "generateContent"
+	if stream {
+		action = "streamGenerateContent?alt=sse"
+	}
+	escapedID := url.PathEscape(strings.TrimPrefix(strings.TrimSpace(modelID), "models/"))
+	return fmt.Sprintf("%s/v1beta/models/%s:%s", root, escapedID, action)
+}
+
 // HasVersionSuffix reports base URLs that already end in an API version segment.
 func HasVersionSuffix(b string) bool {
 	low := strings.ToLower(strings.TrimRight(strings.TrimSpace(b), "/"))
@@ -114,46 +194,89 @@ func HasVersionSuffix(b string) bool {
 	return false
 }
 
-// FetchModels lists chat-capable models from the DC AI gateway.
+// FetchModels lists chat-capable models from the DC AI gateway using default auth.
 func FetchModels(ctx context.Context, client *http.Client, baseURL, apiKey string) ([]ModelItem, error) {
-	endpoint := ModelsURL(baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	if k := strings.TrimSpace(apiKey); k != "" {
-		req.Header.Set("Authorization", "Bearer "+k)
-	}
+	return FetchModelsForAPI(ctx, client, baseURL, apiKey, config.APIResponses)
+}
+
+// FetchModelsForAPI lists chat-capable models using the protocol-appropriate
+// listing path and auth header (Bearer / x-api-key / x-goog-api-key).
+func FetchModelsForAPI(ctx context.Context, client *http.Client, baseURL, apiKey, api string) ([]ModelItem, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode >= 400 {
-		msg := strings.TrimSpace(string(body))
-		if len(msg) > 240 {
-			msg = msg[:240]
+	normAPI := config.NormalizeAPIType(api)
+	endpoints := ModelsURLsForAPI(baseURL, normAPI)
+	key := strings.TrimSpace(apiKey)
+
+	var lastErr error
+	for _, endpoint := range endpoints {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("DC AI %s returned HTTP %d: %s", endpoint, resp.StatusCode, msg)
+		req.Header.Set("Accept", "application/json")
+		if key != "" {
+			switch normAPI {
+			case config.APIGoogle:
+				req.Header.Set("x-goog-api-key", key)
+			case config.APIAnthropic:
+				req.Header.Set("x-api-key", key)
+				req.Header.Set("anthropic-version", "2023-06-01")
+			default:
+				req.Header.Set("Authorization", "Bearer "+key)
+			}
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("DC AI rejected the credential (HTTP %d); check the API key", resp.StatusCode)
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			lastErr = fmt.Errorf("DC AI %s returned HTTP 404", endpoint)
+			continue
+		}
+		if resp.StatusCode >= 400 {
+			msg := strings.TrimSpace(string(body))
+			if len(msg) > 240 {
+				msg = msg[:240]
+			}
+			return nil, fmt.Errorf("DC AI %s returned HTTP %d: %s", endpoint, resp.StatusCode, msg)
+		}
+		return ParseModelList(body)
 	}
-	return ParseModelList(body)
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("DC AI model list is unavailable")
 }
 
-// ParseModelList decodes a `/models` payload and keeps only chat models.
+// ParseModelList decodes a `/models` payload (OpenAI `{data}`, Google `{models}`,
+// or bare array) and keeps only chat models.
 func ParseModelList(body []byte) ([]ModelItem, error) {
 	var parsed modelList
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("DC AI /models did not return JSON: %w", err)
+		// Try bare array form.
+		var bare []ModelItem
+		if bareErr := json.Unmarshal(body, &bare); bareErr != nil {
+			return nil, fmt.Errorf("DC AI /models did not return JSON: %w", err)
+		}
+		parsed.Data = bare
 	}
 	seen := map[string]bool{}
-	out := make([]ModelItem, 0, len(parsed.Data)+len(parsed.Models))
-	for _, it := range append(parsed.Data, parsed.Models...) {
+	combined := append(parsed.Data, parsed.Models...)
+	out := make([]ModelItem, 0, len(combined))
+	for _, it := range combined {
 		it.ID = strings.TrimSpace(it.ID)
+		if it.ID == "" && strings.TrimSpace(it.Name) != "" {
+			// Google's /v1beta/models lists `name: "models/<id>"` without `id`.
+			it.ID = strings.TrimPrefix(strings.TrimSpace(it.Name), "models/")
+		}
 		if it.ID == "" || seen[it.ID] || !IsChatModel(it.ID) || !servesChat(it.SupportedEndpoints) {
 			continue
 		}
@@ -167,7 +290,7 @@ func ParseModelList(body []byte) ([]ModelItem, error) {
 var nonChatKeywords = []string{
 	"tts", "whisper", "audio", "speech", "voice", "sound", "music", "transcribe",
 	"embed", "bge", "rerank", "vector", "moderation",
-	"image", "dall-e", "dalle", "flux", "midjourney", "stable-diffusion", "sdxl",
+	"image", "imagine", "dall-e", "dalle", "flux", "midjourney", "stable-diffusion", "sdxl",
 	"imagen", "diffusion", "kolors", "cogview", "img-gen", "veo", "sora",
 }
 
@@ -196,6 +319,23 @@ func IsChatModel(id string) bool {
 	return true
 }
 
+// IsImageModel checks both the model ID and models.dev output modalities so
+// standalone image-generation models are excluded from the chat catalog.
+func IsImageModel(it ModelItem, dev *ModelsDevRecord) bool {
+	if !IsChatModel(it.ID) {
+		return true
+	}
+	if dev != nil && dev.Modalities != nil && len(dev.Modalities.Output) > 0 {
+		for _, m := range dev.Modalities.Output {
+			if m == "text" {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // NormalizeModelID lowercases and strips any vendor prefix (anthropic/claude-x → claude-x).
 func NormalizeModelID(id string) string {
 	n := strings.ToLower(strings.TrimSpace(id))
@@ -206,16 +346,15 @@ func NormalizeModelID(id string) string {
 }
 
 var (
-	reClaudeAdaptive   = regexp.MustCompile(`^claude-(?:(?:opus|sonnet)-4-(?:6|7|8)|(?:opus|sonnet|fable|mythos)-5|mythos-preview)(?:-|$)`)
-	reClaudeManual     = regexp.MustCompile(`^claude-(?:opus|sonnet|haiku)-4(?:-[0-5](?:-|$)|$)`)
-	reClaudeXhigh      = regexp.MustCompile(`^claude-(?:opus-4-(?:7|8)|(?:opus|sonnet|fable|mythos)-5|mythos-preview)(?:-|$)`)
-	reClaudeOpus45     = regexp.MustCompile(`^claude-opus-4-5(?:-|$)`)
-	reClaudeDisablable = regexp.MustCompile(`^claude-(?:opus|sonnet)-4-6(?:-|$)|^claude-sonnet-5(?:-|$)`)
-	reMistralReason    = regexp.MustCompile(`^mistral-(?:small-(?:latest|2603)|medium-(?:latest|3-5))(?:-|$)`)
-	reDeepSeekText     = regexp.MustCompile(`^deepseek-(?:chat|v3|v4-(?:flash|pro)|r1|coder|reasoner)(?:-|$)`)
-	reGeminiVision     = regexp.MustCompile(`^gemini-(?:2\.5|3|4)(?:[.-]|$)`)
-	reGPT5Base         = regexp.MustCompile(`^gpt-5(?:-|$)`)
-	reGPT5Mid          = regexp.MustCompile(`^gpt-5\.(?:1|2|4|5)(?:-|$)`)
+	reClaudeAdaptive    = regexp.MustCompile(`^claude-(?:(?:opus|sonnet)-4-(?:6|7|8)|(?:opus|sonnet|fable|mythos)-5|mythos-preview)(?:-|$)`)
+	reClaudeManual      = regexp.MustCompile(`^claude-(?:opus|sonnet|haiku)-4(?:-[0-5](?:-|$)|$)`)
+	reClaudeXhigh       = regexp.MustCompile(`^claude-(?:opus-4-(?:7|8)|(?:opus|sonnet|fable|mythos)-5|mythos-preview)(?:-|$)`)
+	reClaudeOpus45      = regexp.MustCompile(`^claude-opus-4-5(?:-|$)`)
+	reMistralReason     = regexp.MustCompile(`^mistral-(?:small-(?:latest|2603)|medium-(?:latest|3-5))(?:-|$)`)
+	reDeepSeekText      = regexp.MustCompile(`^deepseek-(?:chat|v3|v4(?:\.\d+)?-(?:flash|pro)|r1|coder|reasoner)(?:-|$)`)
+	reGeminiVision      = regexp.MustCompile(`^gemini-(?:2\.5|3|4)(?:[.-]|$)`)
+	reTextOnlyDesc      = regexp.MustCompile(`(?i)\btext[- ]only\b|\btext input\b`)
+	reVisionDescription = regexp.MustCompile(`(?i)\b(vision|visual|multimodal|image input|input images?|accepts? images?|image understanding|image reasoning|text and image)\b`)
 )
 
 // IsClaudeOpus45 reports Claude Opus 4.5, which also accepts output_config.effort.
@@ -238,7 +377,7 @@ func DefaultReasoningFormat(id string) string {
 
 var effortOrder = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 
-// Vendor-documented effort ladders (ported from dc-ai-copilot reasoningLadders.ts).
+// Vendor-documented effort ladders (aligned with dsh-dc-ai-api lib/catalog.js).
 var familyEfforts = map[string][]string{
 	"deepseek": {"low", "high", "max"},
 	"openai":   {"low", "medium", "high", "xhigh", "max"},
@@ -254,90 +393,140 @@ var modelEffortOverrides = map[string][]string{
 	"claude-opus-4-6":   {"low", "medium", "high", "max"},
 	"claude-sonnet-4-6": {"low", "medium", "high", "max"},
 	"grok-4.5":          {"low", "medium", "high"},
-	"gpt-5.5-pro":       {"medium", "high", "xhigh"},
 }
 
 var geminiLevels = map[string][]string{
-	"gemini-4-carbon":       {"low", "medium", "high"},
-	"gemini-4-argon":        {"low", "medium", "high"},
-	"gemini-4-neon":         {"low", "medium", "high", "xhigh"},
-	"gemini-4-hydrogen":     {"low", "medium", "high", "xhigh"},
-	"gemini-3.8-flash":      {"low", "medium", "high"},
-	"gemini-3.7-flash":      {"low", "medium", "high"},
-	"gemini-3.6-flash":      {"minimal", "low", "medium", "high"},
-	"gemini-3.5-flash":      {"minimal", "low", "medium", "high"},
-	"gemini-3.5-flash-lite": {"minimal", "low", "medium", "high"},
-	"gemini-3.1-pro":        {"low", "medium", "high"},
-	"gemini-3.1-flash-lite": {"minimal", "low", "medium", "high"},
-	"gemini-3-flash":        {"minimal", "low", "medium", "high"},
-	"gemini-3-pro":          {"low", "high"},
-	"gemini-2.5-pro":        {"low", "medium", "high"},
-	"gemini-2.5-flash":      {"low", "medium", "high"},
-	"gemini-2.5-flash-lite": {"low", "medium", "high"},
+	"gemini-4-carbon":              {"low", "medium", "high"},
+	"gemini-4-argon":               {"low", "medium", "high"},
+	"gemini-4-neon":                {"low", "medium", "high", "xhigh"},
+	"gemini-4-hydrogen":            {"low", "medium", "high", "xhigh"},
+	"gemini-3.8-flash":             {"low", "medium", "high"},
+	"gemini-3.6-flash":             {"minimal", "low", "medium", "high"},
+	"gemini-3.5-flash-lite":        {"minimal", "low", "medium", "high"},
+	"gemini-3.1-pro-preview":       {"low", "medium", "high"},
+	"gemini-3.1-flash-lite":        {"minimal", "low", "medium", "high"},
+	"gemini-3.1-flash-lite-image":  {"minimal", "high"},
+	"gemini-3-flash-preview":       {"minimal", "low", "medium", "high"},
+	"gemini-3-pro-preview":         {"low", "high"},
+	"gemini-2.5-pro":               {"low", "medium", "high"},
+	"gemini-2.5-flash":             {"low", "medium", "high"},
+	"gemini-2.5-flash-lite":        {"low", "medium", "high"},
+	"gemini-robotics-er-2-preview": {"minimal", "low", "medium", "high"},
+}
+
+var geminiDefaults = map[string]string{
+	"gemini-4-carbon":              "medium",
+	"gemini-4-argon":               "medium",
+	"gemini-4-neon":                "high",
+	"gemini-4-hydrogen":            "high",
+	"gemini-3.8-flash":             "medium",
+	"gemini-3.6-flash":             "medium",
+	"gemini-3.5-flash-lite":        "minimal",
+	"gemini-3.1-pro-preview":       "high",
+	"gemini-3.1-flash-lite":        "minimal",
+	"gemini-3.1-flash-lite-image":  "minimal",
+	"gemini-3-flash-preview":       "high",
+	"gemini-3-pro-preview":         "high",
+	"gemini-2.5-pro":               "high",
+	"gemini-2.5-flash":             "medium",
+	"gemini-2.5-flash-lite":        "medium",
+	"gemini-robotics-er-2-preview": "high",
 }
 
 // ModelFamily classifies a model id into the vendor family that decides its effort ladder.
 func ModelFamily(id string) string {
+	return ModelFamilyWithProvider(id, "")
+}
+
+// ModelFamilyWithProvider classifies a model id using an optional models.dev
+// provider fallback when the model id alone is unrecognised.
+func ModelFamilyWithProvider(id, provider string) string {
 	n := NormalizeModelID(id)
+	prov := strings.ToLower(strings.TrimSpace(provider))
 	switch {
-	case strings.Contains(n, "deepseek") || strings.HasPrefix(n, "r1") || strings.Contains(n, "-r1"):
+	case strings.Contains(n, "deepseek") || strings.HasPrefix(n, "r1") || strings.Contains(n, "-r1") || prov == "deepseek":
 		return "deepseek"
-	case strings.HasPrefix(n, "gpt-") || strings.Contains(n, "-gpt-") || strings.HasPrefix(n, "o1") || strings.HasPrefix(n, "o3") || strings.HasPrefix(n, "o4"):
+	case strings.HasPrefix(n, "gpt-") || strings.Contains(n, "-gpt-") || strings.HasPrefix(n, "o1") || strings.HasPrefix(n, "o3") || strings.HasPrefix(n, "o4") || prov == "openai":
 		return "openai"
-	case strings.Contains(n, "gemini"):
+	case strings.Contains(n, "gemini") || prov == "google":
 		return "gemini"
-	case strings.Contains(n, "claude"):
+	case strings.Contains(n, "claude") || prov == "anthropic":
 		return "claude"
-	case strings.Contains(n, "grok"):
+	case strings.Contains(n, "grok") || prov == "xai":
 		return "grok"
-	case strings.Contains(n, "glm"):
+	case strings.Contains(n, "glm") || prov == "zhipuai" || prov == "z-ai":
 		return "glm"
-	case strings.Contains(n, "qwen") || strings.Contains(n, "qwq"):
+	case strings.Contains(n, "qwen") || strings.Contains(n, "qwq") || prov == "alibaba":
 		return "qwen"
 	default:
 		return "other"
 	}
 }
 
-func geminiLadder(n string) []string {
-	if l, ok := geminiLevels[n]; ok {
-		return l
+func lookupGeminiMap[T any](table map[string]T, n string) (T, bool) {
+	if v, ok := table[n]; ok {
+		return v, true
 	}
-	// Match dated / suffixed snapshots (gemini-3.6-flash-preview-0425) by longest known prefix.
 	best := ""
-	for k := range geminiLevels {
+	for k := range table {
 		if strings.HasPrefix(n, k+"-") && len(k) > len(best) {
 			best = k
 		}
 	}
 	if best != "" {
-		return geminiLevels[best]
+		return table[best], true
+	}
+	var zero T
+	return zero, false
+}
+
+func geminiLadder(n string) []string {
+	if l, ok := lookupGeminiMap(geminiLevels, n); ok {
+		return l
 	}
 	return familyEfforts["gemini"]
 }
 
 // VendorEfforts returns the documented reasoning ladder for a model id.
 func VendorEfforts(id string) []string {
+	return VendorEffortsWithProvider(id, "")
+}
+
+// VendorEffortsWithProvider returns the documented reasoning ladder using an
+// optional models.dev provider fallback.
+func VendorEffortsWithProvider(id, provider string) []string {
 	n := NormalizeModelID(id)
-	if ModelFamily(n) == "gemini" {
+	fam := ModelFamilyWithProvider(n, provider)
+	if fam == "gemini" {
 		return geminiLadder(n)
 	}
 	if o, ok := modelEffortOverrides[n]; ok {
 		return o
 	}
-	switch {
-	case reClaudeManual.MatchString(n):
+	if reClaudeManual.MatchString(n) {
 		return []string{"low", "medium", "high", "max"}
-	case reClaudeAdaptive.MatchString(n) && !reClaudeXhigh.MatchString(n):
-		return []string{"low", "medium", "high", "max"}
-	case reMistralReason.MatchString(n):
-		return []string{"high"}
-	case reGPT5Base.MatchString(n):
-		return []string{"minimal", "low", "medium", "high"}
-	case reGPT5Mid.MatchString(n):
-		return []string{"low", "medium", "high", "xhigh"}
 	}
-	return familyEfforts[ModelFamily(n)]
+	return familyEfforts[fam]
+}
+
+// VendorCanDisable reports whether the vendor documents a spelling or toggle
+// that disables thinking (DeepSeek via `none`, Qwen/Other via toggle).
+func VendorCanDisable(id string) bool {
+	return VendorCanDisableWithProvider(id, "")
+}
+
+// VendorCanDisableWithProvider reports whether thinking can be disabled for id,
+// using an optional models.dev provider fallback.
+func VendorCanDisableWithProvider(id, provider string) bool {
+	fam := ModelFamilyWithProvider(id, provider)
+	return fam == "deepseek" || fam == "qwen" || fam == "other"
+}
+
+// AdaptEffortsForAPI normalizes a vendor reasoning ladder for catalog display.
+// agy-dc-ai forwards full vendor efforts natively across all four wire protocols
+// (including xhigh and max on google-generative-ai) without DSH's llm-pi-ai cap.
+func AdaptEffortsForAPI(efforts []string, canDisable bool, _ string) ([]string, bool) {
+	return FilterEfforts(efforts), canDisable
 }
 
 // FilterEfforts keeps known effort tokens in canonical order.
@@ -365,6 +554,12 @@ var reasoningKeywords = []string{
 
 // IsReasoningModel reports whether a model supports a reasoning effort control.
 func IsReasoningModel(it ModelItem) bool {
+	return IsReasoningModelWithDev(it, nil)
+}
+
+// IsReasoningModelWithDev checks gateway flags, models.dev reasoning flag, and
+// vendor/id heuristics in priority order.
+func IsReasoningModelWithDev(it ModelItem, dev *ModelsDevRecord) bool {
 	for _, b := range []*bool{it.Reasoning, it.Thinking, it.SupportsThinking} {
 		if b != nil {
 			return *b
@@ -376,11 +571,14 @@ func IsReasoningModel(it ModelItem) bool {
 	if v, ok := capabilityBool(it.Capabilities, "thinking", "reasoning"); ok {
 		return v
 	}
-	target := strings.ToLower(it.ID + " " + it.Name)
+	target := strings.ToLower(it.ID + " " + it.Name + " " + it.Description)
 	for _, neg := range []string{"nothink", "non-reasoning", "no-reasoning", "gpt-5-chat"} {
 		if strings.Contains(target, neg) {
 			return false
 		}
+	}
+	if dev != nil && dev.Reasoning != nil {
+		return *dev.Reasoning
 	}
 	n := NormalizeModelID(it.ID)
 	if reClaudeAdaptive.MatchString(n) || reClaudeManual.MatchString(n) || reMistralReason.MatchString(n) {
@@ -394,8 +592,14 @@ func IsReasoningModel(it ModelItem) bool {
 	return false
 }
 
-// IsVisionModel reports whether a model accepts image input.
+// IsVisionModel reports whether a model accepts image input (without models.dev).
 func IsVisionModel(it ModelItem) bool {
+	return IsVisionModelWithDev(it, nil)
+}
+
+// IsVisionModelWithDev checks gateway flags, text-only descriptions, models.dev
+// modalities, and vendor heuristics.
+func IsVisionModelWithDev(it ModelItem, dev *ModelsDevRecord) bool {
 	if it.Vision != nil {
 		return *it.Vision
 	}
@@ -405,6 +609,9 @@ func IsVisionModel(it ModelItem) bool {
 	if v, ok := capabilityBool(it.Capabilities, "imageInput", "image_input", "vision"); ok {
 		return v
 	}
+	if reTextOnlyDesc.MatchString(it.Description) {
+		return false
+	}
 	if it.Modalities != nil && len(it.Modalities.Input) > 0 {
 		for _, m := range it.Modalities.Input {
 			if m == "image" || m == "vision" {
@@ -413,8 +620,16 @@ func IsVisionModel(it ModelItem) bool {
 		}
 		return false
 	}
+	if dev != nil && dev.Modalities != nil && len(dev.Modalities.Input) > 0 {
+		for _, m := range dev.Modalities.Input {
+			if m == "image" || m == "vision" {
+				return true
+			}
+		}
+		return false
+	}
 	n := NormalizeModelID(it.ID)
-	target := strings.ToLower(it.ID + " " + it.Name)
+	target := strings.ToLower(it.ID + " " + it.Name + " " + it.Description)
 	for _, neg := range []string{"no-vision", "text-only", "non-vision"} {
 		if strings.Contains(target, neg) {
 			return false
@@ -423,7 +638,7 @@ func IsVisionModel(it ModelItem) bool {
 	if reDeepSeekText.MatchString(n) || strings.Contains(n, "hunyuan") || strings.HasPrefix(n, "hy3") {
 		return false
 	}
-	if reMistralReason.MatchString(n) || reGeminiVision.MatchString(n) {
+	if reMistralReason.MatchString(n) || reGeminiVision.MatchString(n) || reVisionDescription.MatchString(it.Description) {
 		return true
 	}
 	// Unknown models default to vision so image attachments are not silently dropped.
@@ -469,14 +684,27 @@ func DefaultContext(id string) (contextWindow, maxOut int) {
 	case strings.HasPrefix(n, "qwq"):
 		return 32768, 16384
 	default:
-		return 128000, 16384
+		return 262144, 32768
 	}
 }
 
-// ToModelConfig maps a DC AI model entry to an agy-dc-ai model config with
-// inferred inputs, reasoning ladder, wire format, and limits.
+// ToModelConfig maps a DC AI model entry to an agy-dc-ai model config.
 func ToModelConfig(it ModelItem) config.ModelConfig {
+	return ToModelConfigWithCatalog(it, nil)
+}
+
+// ToModelConfigWithCatalog maps a DC AI model entry enriched with an optional
+// models.dev record into an agy-dc-ai model config.
+func ToModelConfigWithCatalog(it ModelItem, dev *ModelsDevRecord) config.ModelConfig {
 	ctxWin, maxOut := DefaultContext(it.ID)
+	if dev != nil && dev.Limit != nil {
+		if dev.Limit.Context > 0 {
+			ctxWin = dev.Limit.Context
+		}
+		if dev.Limit.Output > 0 {
+			maxOut = dev.Limit.Output
+		}
+	}
 	if it.ContextLength > 0 {
 		ctxWin = it.ContextLength
 	}
@@ -489,13 +717,17 @@ func ToModelConfig(it ModelItem) config.ModelConfig {
 		maxOut = ctxWin / 2
 	}
 	inputs := []string{"text"}
-	if IsVisionModel(it) {
+	if IsVisionModelWithDev(it, dev) {
 		inputs = append(inputs, "image")
+	}
+	rawName := it.Name
+	if strings.TrimSpace(rawName) == "" && dev != nil {
+		rawName = dev.Name
 	}
 	mc := config.ModelConfig{
 		ID:            it.ID,
 		Alias:         strings.ToLower(strings.ReplaceAll(it.ID, "/", "-")),
-		Name:          DisplayName(it.Name, it.ID),
+		Name:          DisplayName(rawName, it.ID),
 		Enabled:       true,
 		Inputs:        inputs,
 		ContextWindow: ctxWin,
@@ -503,8 +735,12 @@ func ToModelConfig(it ModelItem) config.ModelConfig {
 		DefaultMaxOut: min(32768, maxOut),
 		SupportsTools: it.SupportsTools == nil || *it.SupportsTools,
 	}
-	if IsReasoningModel(it) {
-		efforts, def, canDisable := ThinkingCapability(it)
+	if IsReasoningModelWithDev(it, dev) {
+		devProv := ""
+		if dev != nil {
+			devProv = dev.Provider
+		}
+		efforts, def, canDisable := ThinkingCapabilityWithProvider(it, devProv)
 		mc.Reasoning = true
 		mc.Thinking = config.ThinkingConfig{
 			Mode:         "enabled",
@@ -568,8 +804,7 @@ func DisplayName(name, id string) string {
 
 // MergeModels merges freshly fetched models into an existing list, keeping the
 // user's enabled flag, alias, roles, tags and display name for
-// models that already exist (reasoning capabilities are always re-inferred). New models are added with enableNew. Models no longer
-// served by DC AI are dropped.
+// models that already exist (reasoning capabilities are always re-inferred).
 func MergeModels(existing []config.ModelConfig, fetched []config.ModelConfig, enableNew bool) []config.ModelConfig {
 	byID := make(map[string]config.ModelConfig, len(existing))
 	for _, m := range existing {
@@ -596,84 +831,45 @@ func MergeModels(existing []config.ModelConfig, fetched []config.ModelConfig, en
 	return out
 }
 
-type knownThinking struct {
-	efforts    []string
-	def        string
-	canDisable bool
-}
-
-var (
-	reDeepSeekV4   = regexp.MustCompile(`^deepseek-v4-(?:flash|pro)(?:-|$)`)
-	reMistralSmall = regexp.MustCompile(`^mistral-small-(?:latest|2603)(?:-|$)`)
-	reMistralMed   = regexp.MustCompile(`^mistral-medium-(?:latest|3-5)(?:-|$)`)
-	reGPT5Older    = regexp.MustCompile(`^gpt-5\.(?:1|2|4)(?:-|$)`)
-)
-
-// knownThinkingCapability ports dc-ai-copilot getKnownThinkingCapability:
-// curated per-model ladders that win over the generic vendor ladder.
-func knownThinkingCapability(id string) (knownThinking, bool) {
+func defaultEffortForModel(id, provider string, efforts []string) string {
 	n := NormalizeModelID(id)
-	if reClaudeAdaptive.MatchString(n) {
-		efforts := []string{"low", "medium", "high", "max"}
-		if reClaudeXhigh.MatchString(n) {
-			efforts = []string{"low", "medium", "high", "xhigh", "max"}
+	fam := ModelFamilyWithProvider(n, provider)
+	preferred := ""
+	switch fam {
+	case "gemini":
+		if d, ok := lookupGeminiMap(geminiDefaults, n); ok {
+			preferred = d
 		}
-		def := "high"
+	case "claude":
 		if strings.Contains(n, "sonnet-4-6") {
-			def = "medium"
+			preferred = "medium"
+		} else {
+			preferred = "high"
 		}
-		return knownThinking{efforts, def, reClaudeDisablable.MatchString(n)}, true
+	case "deepseek":
+		preferred = "high"
 	}
-	if reClaudeManual.MatchString(n) {
-		return knownThinking{[]string{"low", "medium", "high", "max"}, "high", true}, true
+	if preferred != "" && contains(efforts, preferred) {
+		return preferred
 	}
-	gem := func(efforts []string, def string, canDisable bool) (knownThinking, bool) {
-		return knownThinking{efforts, def, canDisable}, true
+	if contains(efforts, "medium") {
+		return "medium"
 	}
-	switch {
-	case reDeepSeekV4.MatchString(n):
-		return gem([]string{"low", "high", "max"}, "high", true)
-	case reMistralSmall.MatchString(n), reMistralMed.MatchString(n):
-		return gem([]string{"high"}, "high", true)
-	case strings.HasPrefix(n, "gemini-3.7-flash"):
-		return gem([]string{"low", "medium", "high"}, "medium", false)
-	case strings.HasPrefix(n, "gemini-3.6-flash"):
-		return gem([]string{"minimal", "low", "medium", "high"}, "medium", false)
-	case strings.HasPrefix(n, "gemini-3.5-flash-lite"):
-		return gem([]string{"minimal", "low", "medium", "high"}, "minimal", false)
-	case strings.HasPrefix(n, "gemini-3.5-flash"):
-		return gem([]string{"minimal", "low", "medium", "high"}, "medium", false)
-	case strings.HasPrefix(n, "gemini-3.1-pro"):
-		return gem([]string{"low", "medium", "high"}, "high", false)
-	case strings.HasPrefix(n, "gemini-3.1-flash-lite"):
-		return gem([]string{"minimal", "low", "medium", "high"}, "minimal", false)
-	case strings.HasPrefix(n, "gemini-3-flash"):
-		return gem([]string{"minimal", "low", "medium", "high"}, "high", false)
-	case strings.HasPrefix(n, "gemini-3-pro"):
-		return gem([]string{"low", "high"}, "high", false)
-	case strings.HasPrefix(n, "gemini-2.5-pro"):
-		return gem([]string{"low", "medium", "high"}, "high", false)
-	case strings.HasPrefix(n, "gemini-2.5-flash-lite"):
-		return gem([]string{"low", "medium", "high"}, "none", true)
-	case strings.HasPrefix(n, "gemini-2.5-flash"):
-		return gem([]string{"low", "medium", "high"}, "medium", true)
-	case strings.Contains(n, "gpt-5.6"):
-		return gem([]string{"low", "medium", "high", "xhigh", "max"}, "medium", true)
-	case strings.Contains(n, "gpt-5.5-pro"):
-		return gem([]string{"medium", "high", "xhigh"}, "high", false)
-	case strings.Contains(n, "gpt-5.5"), reGPT5Older.MatchString(n):
-		return gem([]string{"low", "medium", "high", "xhigh"}, "medium", true)
-	case reGPT5Base.MatchString(n):
-		return gem([]string{"minimal", "low", "medium", "high"}, "medium", false)
+	if len(efforts) > 0 {
+		return efforts[0]
 	}
-	return knownThinking{}, false
+	return "high"
 }
 
 // ThinkingCapability resolves (efforts, defaultEffort, canDisable) with the
-// same precedence as dc-ai-copilot getThinkingCapability: explicit gateway
-// metadata → curated per-model table → vendor ladder.
+// same precedence as dsh-dc-ai-api: explicit gateway metadata → vendor ladder.
 func ThinkingCapability(it ModelItem) ([]string, string, bool) {
-	known, hasKnown := knownThinkingCapability(it.ID)
+	return ThinkingCapabilityWithProvider(it, "")
+}
+
+// ThinkingCapabilityWithProvider resolves thinking capabilities using an
+// optional models.dev provider fallback.
+func ThinkingCapabilityWithProvider(it ModelItem, provider string) ([]string, string, bool) {
 	raw := append(append([]string{}, it.ReasoningOptions...), it.ReasoningEfforts...)
 	if declared := FilterEfforts(raw); len(declared) > 0 {
 		canDisable := contains(raw, "none")
@@ -681,25 +877,14 @@ func ThinkingCapability(it ModelItem) ([]string, string, bool) {
 		switch {
 		case def == "none" && canDisable:
 		case contains(declared, def):
-		case hasKnown && contains(declared, known.def):
-			def = known.def
-		case contains(declared, "medium"):
-			def = "medium"
 		default:
-			def = declared[0]
+			def = defaultEffortForModel(it.ID, provider, declared)
 		}
 		return declared, def, canDisable
 	}
-	if hasKnown {
-		return known.efforts, known.def, known.canDisable
-	}
-	efforts := VendorEfforts(it.ID)
+	efforts := VendorEffortsWithProvider(it.ID, provider)
 	if len(efforts) == 0 {
-		return []string{"low", "medium", "high", "max"}, "high", true
+		return []string{"high"}, "high", true
 	}
-	def := efforts[0]
-	if contains(efforts, "medium") {
-		def = "medium"
-	}
-	return efforts, def, ModelFamily(it.ID) == "deepseek"
+	return efforts, defaultEffortForModel(it.ID, provider, efforts), VendorCanDisableWithProvider(it.ID, provider)
 }

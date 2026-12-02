@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Legacy agy-byom signature prefixes, still stripped from native Gemini
-// transcripts by sanitizeCloudCodeRequestBody.
+// Legacy signature prefixes, still stripped from native Gemini transcripts by
+// sanitizeCloudCodeRequestBody.
 const (
 	anthropicThoughtSignaturePrefix = "agy-anthropic-sig-v1:"
 	rawThoughtSignaturePrefix       = "agy-raw-sig-v1:"
@@ -130,7 +130,7 @@ type GeminiGenConfig struct {
 type GeminiThinkingConfig struct {
 	IncludeThoughts bool   `json:"includeThoughts,omitempty"`
 	ThinkingBudget  *int   `json:"thinkingBudget,omitempty"` // nil = unset, 0 = disable, -1 = dynamic
-	ThinkingLevel   string `json:"thinkingLevel,omitempty"`  // MINIMAL, LOW, MEDIUM, HIGH
+	ThinkingLevel   string `json:"thinkingLevel,omitempty"`  // MINIMAL, LOW, MEDIUM, HIGH, XHIGH, MAX
 }
 
 // GeminiResponse models GenerateContentResponse (used for both unary and SSE chunks).
