@@ -304,8 +304,7 @@ func (s *Server) noRedirectClient() *http.Client {
 	return &c
 }
 
-// fetchProviderModels lists chat models from DC AI and enriches them with
-// models.dev capabilities when enabled.
+// fetchProviderModels lists chat models from DC AI using gateway-supplied metadata.
 func (s *Server) fetchProviderModels(ctx context.Context, prov config.ProviderConfig) ([]config.ModelConfig, error) {
 	key := ""
 	if prov.AuthType != "none" {
@@ -315,20 +314,12 @@ func (s *Server) fetchProviderModels(ctx context.Context, prov config.ProviderCo
 	if err != nil {
 		return nil, errors.New(redactProviderSecrets(err.Error(), prov))
 	}
-	var idx *dcai.ModelsDevIndex
-	if s.store.Get().UseModelsDev() && s.modelsDevFetch != nil {
-		idx, _ = s.modelsDevFetch(ctx)
-	}
 	out := make([]config.ModelConfig, 0, len(items))
 	for _, it := range items {
-		var dev *dcai.ModelsDevRecord
-		if idx != nil {
-			dev = idx.Lookup(it.ID)
-		}
-		if dcai.IsImageModel(it, dev) {
+		if dcai.IsImageModel(it) {
 			continue
 		}
-		out = append(out, dcai.ToModelConfigWithCatalog(it, dev))
+		out = append(out, dcai.ToModelConfig(it))
 	}
 	return out, nil
 }

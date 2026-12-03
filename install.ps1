@@ -64,7 +64,7 @@ try {
         Copy-Item -Recurse -Force (Join-Path $RepoDir "plugin\*") $DistPluginDir
 
         $PluginJson = Get-Content -Raw (Join-Path $RepoDir "plugin\plugin.json") | ConvertFrom-Json
-        $BuildVer = if ($PluginJson.version) { $PluginJson.version } else { "0.2.0" }
+        $BuildVer = if ($PluginJson.version) { $PluginJson.version } else { "0.2.1" }
 
         Write-Host "==> Building agy-dc-ai.exe v$BuildVer from source..."
         Push-Location $RepoDir

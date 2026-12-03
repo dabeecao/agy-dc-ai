@@ -197,20 +197,12 @@ func refreshAndReport(store *config.Store, prov config.ProviderConfig, enableNew
 	if err != nil {
 		return errors.New(config.RedactText(err.Error(), prov.APIKey))
 	}
-	var idx *dcai.ModelsDevIndex
-	if store.Get().UseModelsDev() {
-		idx, _ = dcai.FetchModelsDev(ctx, nil)
-	}
 	fetched := make([]config.ModelConfig, 0, len(items))
 	for _, it := range items {
-		var dev *dcai.ModelsDevRecord
-		if idx != nil {
-			dev = idx.Lookup(it.ID)
-		}
-		if dcai.IsImageModel(it, dev) {
+		if dcai.IsImageModel(it) {
 			continue
 		}
-		fetched = append(fetched, dcai.ToModelConfigWithCatalog(it, dev))
+		fetched = append(fetched, dcai.ToModelConfig(it))
 	}
 	cfg, err := server.ApplyRefreshedModels(store, prov, fetched, enableNew)
 	if err != nil {

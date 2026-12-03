@@ -31,11 +31,10 @@ The provider's `api` picks one of all four `dsh-dc-ai-api` wire protocols for ev
 
 Probes (`/api/v1/providers/test*`) use the same selection and report `endpoint` (`responses`, `chat`, `anthropic`, `gemini`).
 
-### B. DC AI catalog & `models.dev` enrichment (`internal/dcai/catalog.go`, `internal/dcai/modelsdev.go`)
+### B. DC AI catalog (`internal/dcai/catalog.go`)
 
-- `FetchModelsForAPI` → reads `/v1beta/models` (`x-goog-api-key`) for Google or `/v1/models` → `/models` (`x-api-key` or `Authorization: Bearer`) for Anthropic/OpenAI, dropping non-chat ids and image-only `supported_endpoints` / `models.dev` output modalities.
-- `FetchModelsDev` → fetches and caches `https://models.dev/api.json` (6h TTL + ETag, strict HTTPS/non-private redirect validation, toggleable via `catalog.useModelsDev`), normalizing dotted/underscored model IDs (`deepseek-v4.1-flash` ↔ `deepseek-v4-1-flash`).
-- `ToModelConfigWithCatalog` infers capabilities in priority order matching `dsh-dc-ai-api`: gateway metadata → `models.dev` modalities/limits/reasoning → vendor ladders (`familyEfforts`, `modelEffortOverrides`, `geminiLevels`) → keyword heuristics.
+- `FetchModelsForAPI` → reads `/v1beta/models` (`x-goog-api-key`) for Google or `/v1/models` → `/models` (`x-api-key` or `Authorization: Bearer`) for Anthropic/OpenAI, dropping non-chat ids, non-chat `supported_endpoints`, and image-only `modalities.output` entries.
+- `ToModelConfig` reads capabilities directly from DC AI's gateway metadata (`supports_thinking`, `supports_tools`, `context_length`, `max_output_tokens`, `modalities`, `description`) and falls back to vendor ladders (`familyEfforts`, `modelEffortOverrides`, `geminiLevels`) and keyword heuristics.
 - `AdaptEffortsForAPI` normalizes vendor ladders uniformly across all four wire protocols without dropping `xhigh`/`max` on `google-generative-ai`. Variant slots use `MODEL_PLACEHOLDER_M334…M1650`.
 - `MergeModels` keeps user `enabled`, alias, roles, tags and display name across refreshes; reasoning capabilities are re-inferred each refresh.
 

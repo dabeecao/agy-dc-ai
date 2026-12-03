@@ -1,7 +1,7 @@
 // Package dcai knows how to talk to the DC AI gateway
 // (https://dc-ai.dabeecao.org/v1): listing models across all 4 supported
-// protocols and inferring per-model capabilities (vision, reasoning ladders,
-// reasoning wire format) aligned with dsh-dc-ai-api.
+// protocols and reading model capabilities (vision, token limits, tools,
+// reasoning ladders, reasoning wire format) from the gateway metadata.
 package dcai
 
 import (
@@ -18,17 +18,19 @@ import (
 	"agy-dc-ai/internal/config"
 )
 
-// ModelItem is one entry of the DC AI `/models` response. DC AI forwards
-// optional capability metadata from upstream vendors; everything except ID is
-// best-effort.
+// ModelItem is one entry of the DC AI `/models` (or `/v1beta/models`) response.
+// DC AI enriches `/v1/models` directly with capabilities, modalities, and limits.
 type ModelItem struct {
 	ID                     string         `json:"id"`
 	Name                   string         `json:"name,omitempty"`
+	DisplayName            string         `json:"displayName,omitempty"`
 	Description            string         `json:"description,omitempty"`
 	OwnedBy                string         `json:"owned_by,omitempty"`
 	ContextLength          int            `json:"context_length,omitempty"`
+	InputTokenLimit        int            `json:"inputTokenLimit,omitempty"`
 	MaxTokens              int            `json:"max_tokens,omitempty"`
 	MaxOutputTokens        int            `json:"max_output_tokens,omitempty"`
+	OutputTokenLimit       int            `json:"outputTokenLimit,omitempty"`
 	Reasoning              *bool          `json:"reasoning,omitempty"`
 	Thinking               *bool          `json:"thinking,omitempty"`
 	SupportsThinking       *bool          `json:"supports_thinking,omitempty"`
@@ -36,6 +38,8 @@ type ModelItem struct {
 	SupportedEndpoints     []string       `json:"supported_endpoints,omitempty"`
 	Vision                 *bool          `json:"vision,omitempty"`
 	SupportsVision         *bool          `json:"supports_vision,omitempty"`
+	Attachment             *bool          `json:"attachment,omitempty"`
+	ImageInput             *bool          `json:"image_input,omitempty"`
 	ReasoningOptions       []string       `json:"reasoning_options,omitempty"`
 	ReasoningEfforts       []string       `json:"reasoning_efforts,omitempty"`
 	DefaultReasoningEffort string         `json:"default_reasoning_effort,omitempty"`
@@ -277,7 +281,10 @@ func ParseModelList(body []byte) ([]ModelItem, error) {
 			// Google's /v1beta/models lists `name: "models/<id>"` without `id`.
 			it.ID = strings.TrimPrefix(strings.TrimSpace(it.Name), "models/")
 		}
-		if it.ID == "" || seen[it.ID] || !IsChatModel(it.ID) || !servesChat(it.SupportedEndpoints) {
+		if it.DisplayName != "" && (it.Name == "" || strings.HasPrefix(it.Name, "models/")) {
+			it.Name = it.DisplayName
+		}
+		if it.ID == "" || seen[it.ID] || IsImageModel(it) {
 			continue
 		}
 		seen[it.ID] = true
@@ -301,7 +308,11 @@ func servesChat(endpoints []string) bool {
 		return true
 	}
 	for _, e := range endpoints {
-		if strings.Contains(e, "chat/completions") || strings.HasSuffix(strings.TrimRight(e, "/"), "/responses") {
+		trim := strings.TrimRight(e, "/")
+		if strings.Contains(e, "chat/completions") ||
+			strings.HasSuffix(trim, "/responses") ||
+			strings.HasSuffix(trim, "/messages") ||
+			strings.Contains(e, "generateContent") {
 			return true
 		}
 	}
@@ -319,14 +330,14 @@ func IsChatModel(id string) bool {
 	return true
 }
 
-// IsImageModel checks both the model ID and models.dev output modalities so
-// standalone image-generation models are excluded from the chat catalog.
-func IsImageModel(it ModelItem, dev *ModelsDevRecord) bool {
-	if !IsChatModel(it.ID) {
+// IsImageModel checks the model ID, supported_endpoints, and gateway
+// modalities.output so non-chat models (images/embeddings/TTS) are excluded.
+func IsImageModel(it ModelItem) bool {
+	if !IsChatModel(it.ID) || !servesChat(it.SupportedEndpoints) {
 		return true
 	}
-	if dev != nil && dev.Modalities != nil && len(dev.Modalities.Output) > 0 {
-		for _, m := range dev.Modalities.Output {
+	if it.Modalities != nil && len(it.Modalities.Output) > 0 {
+		for _, m := range it.Modalities.Output {
 			if m == "text" {
 				return false
 			}
@@ -435,28 +446,21 @@ var geminiDefaults = map[string]string{
 
 // ModelFamily classifies a model id into the vendor family that decides its effort ladder.
 func ModelFamily(id string) string {
-	return ModelFamilyWithProvider(id, "")
-}
-
-// ModelFamilyWithProvider classifies a model id using an optional models.dev
-// provider fallback when the model id alone is unrecognised.
-func ModelFamilyWithProvider(id, provider string) string {
 	n := NormalizeModelID(id)
-	prov := strings.ToLower(strings.TrimSpace(provider))
 	switch {
-	case strings.Contains(n, "deepseek") || strings.HasPrefix(n, "r1") || strings.Contains(n, "-r1") || prov == "deepseek":
+	case strings.Contains(n, "deepseek") || strings.HasPrefix(n, "r1") || strings.Contains(n, "-r1"):
 		return "deepseek"
-	case strings.HasPrefix(n, "gpt-") || strings.Contains(n, "-gpt-") || strings.HasPrefix(n, "o1") || strings.HasPrefix(n, "o3") || strings.HasPrefix(n, "o4") || prov == "openai":
+	case strings.HasPrefix(n, "gpt-") || strings.Contains(n, "-gpt-") || strings.HasPrefix(n, "o1") || strings.HasPrefix(n, "o3") || strings.HasPrefix(n, "o4"):
 		return "openai"
-	case strings.Contains(n, "gemini") || prov == "google":
+	case strings.Contains(n, "gemini"):
 		return "gemini"
-	case strings.Contains(n, "claude") || prov == "anthropic":
+	case strings.Contains(n, "claude"):
 		return "claude"
-	case strings.Contains(n, "grok") || prov == "xai":
+	case strings.Contains(n, "grok"):
 		return "grok"
-	case strings.Contains(n, "glm") || prov == "zhipuai" || prov == "z-ai":
+	case strings.Contains(n, "glm"):
 		return "glm"
-	case strings.Contains(n, "qwen") || strings.Contains(n, "qwq") || prov == "alibaba":
+	case strings.Contains(n, "qwen") || strings.Contains(n, "qwq"):
 		return "qwen"
 	default:
 		return "other"
@@ -489,14 +493,8 @@ func geminiLadder(n string) []string {
 
 // VendorEfforts returns the documented reasoning ladder for a model id.
 func VendorEfforts(id string) []string {
-	return VendorEffortsWithProvider(id, "")
-}
-
-// VendorEffortsWithProvider returns the documented reasoning ladder using an
-// optional models.dev provider fallback.
-func VendorEffortsWithProvider(id, provider string) []string {
 	n := NormalizeModelID(id)
-	fam := ModelFamilyWithProvider(n, provider)
+	fam := ModelFamily(n)
 	if fam == "gemini" {
 		return geminiLadder(n)
 	}
@@ -512,13 +510,7 @@ func VendorEffortsWithProvider(id, provider string) []string {
 // VendorCanDisable reports whether the vendor documents a spelling or toggle
 // that disables thinking (DeepSeek via `none`, Qwen/Other via toggle).
 func VendorCanDisable(id string) bool {
-	return VendorCanDisableWithProvider(id, "")
-}
-
-// VendorCanDisableWithProvider reports whether thinking can be disabled for id,
-// using an optional models.dev provider fallback.
-func VendorCanDisableWithProvider(id, provider string) bool {
-	fam := ModelFamilyWithProvider(id, provider)
+	fam := ModelFamily(id)
 	return fam == "deepseek" || fam == "qwen" || fam == "other"
 }
 
@@ -552,14 +544,9 @@ var reasoningKeywords = []string{
 	"mistral-medium-3-5", "mistral-medium-latest", "sol", "terra", "luna", "astra",
 }
 
-// IsReasoningModel reports whether a model supports a reasoning effort control.
+// IsReasoningModel reports whether a model supports a reasoning effort control,
+// checking DC AI gateway flags first and vendor/id heuristics as fallback.
 func IsReasoningModel(it ModelItem) bool {
-	return IsReasoningModelWithDev(it, nil)
-}
-
-// IsReasoningModelWithDev checks gateway flags, models.dev reasoning flag, and
-// vendor/id heuristics in priority order.
-func IsReasoningModelWithDev(it ModelItem, dev *ModelsDevRecord) bool {
 	for _, b := range []*bool{it.Reasoning, it.Thinking, it.SupportsThinking} {
 		if b != nil {
 			return *b
@@ -577,9 +564,6 @@ func IsReasoningModelWithDev(it ModelItem, dev *ModelsDevRecord) bool {
 			return false
 		}
 	}
-	if dev != nil && dev.Reasoning != nil {
-		return *dev.Reasoning
-	}
 	n := NormalizeModelID(it.ID)
 	if reClaudeAdaptive.MatchString(n) || reClaudeManual.MatchString(n) || reMistralReason.MatchString(n) {
 		return true
@@ -592,19 +576,13 @@ func IsReasoningModelWithDev(it ModelItem, dev *ModelsDevRecord) bool {
 	return false
 }
 
-// IsVisionModel reports whether a model accepts image input (without models.dev).
+// IsVisionModel reports whether a model accepts image input using DC AI
+// gateway flags, modalities.input, descriptions, and vendor heuristics.
 func IsVisionModel(it ModelItem) bool {
-	return IsVisionModelWithDev(it, nil)
-}
-
-// IsVisionModelWithDev checks gateway flags, text-only descriptions, models.dev
-// modalities, and vendor heuristics.
-func IsVisionModelWithDev(it ModelItem, dev *ModelsDevRecord) bool {
-	if it.Vision != nil {
-		return *it.Vision
-	}
-	if it.SupportsVision != nil {
-		return *it.SupportsVision
+	for _, b := range []*bool{it.Vision, it.SupportsVision, it.Attachment, it.ImageInput} {
+		if b != nil {
+			return *b
+		}
 	}
 	if v, ok := capabilityBool(it.Capabilities, "imageInput", "image_input", "vision"); ok {
 		return v
@@ -614,14 +592,6 @@ func IsVisionModelWithDev(it ModelItem, dev *ModelsDevRecord) bool {
 	}
 	if it.Modalities != nil && len(it.Modalities.Input) > 0 {
 		for _, m := range it.Modalities.Input {
-			if m == "image" || m == "vision" {
-				return true
-			}
-		}
-		return false
-	}
-	if dev != nil && dev.Modalities != nil && len(dev.Modalities.Input) > 0 {
-		for _, m := range dev.Modalities.Input {
 			if m == "image" || m == "vision" {
 				return true
 			}
@@ -688,41 +658,33 @@ func DefaultContext(id string) (contextWindow, maxOut int) {
 	}
 }
 
-// ToModelConfig maps a DC AI model entry to an agy-dc-ai model config.
+// ToModelConfig maps a DC AI model entry (enriched directly by the gateway)
+// to an agy-dc-ai model config.
 func ToModelConfig(it ModelItem) config.ModelConfig {
-	return ToModelConfigWithCatalog(it, nil)
-}
-
-// ToModelConfigWithCatalog maps a DC AI model entry enriched with an optional
-// models.dev record into an agy-dc-ai model config.
-func ToModelConfigWithCatalog(it ModelItem, dev *ModelsDevRecord) config.ModelConfig {
 	ctxWin, maxOut := DefaultContext(it.ID)
-	if dev != nil && dev.Limit != nil {
-		if dev.Limit.Context > 0 {
-			ctxWin = dev.Limit.Context
-		}
-		if dev.Limit.Output > 0 {
-			maxOut = dev.Limit.Output
-		}
-	}
 	if it.ContextLength > 0 {
 		ctxWin = it.ContextLength
+	} else if it.InputTokenLimit > 0 {
+		ctxWin = it.InputTokenLimit
 	}
-	if it.MaxOutputTokens > 0 {
+	switch {
+	case it.MaxOutputTokens > 0:
 		maxOut = it.MaxOutputTokens
-	} else if it.MaxTokens > 0 {
+	case it.MaxTokens > 0:
 		maxOut = it.MaxTokens
+	case it.OutputTokenLimit > 0:
+		maxOut = it.OutputTokenLimit
 	}
 	if maxOut > ctxWin {
 		maxOut = ctxWin / 2
 	}
 	inputs := []string{"text"}
-	if IsVisionModelWithDev(it, dev) {
+	if IsVisionModel(it) {
 		inputs = append(inputs, "image")
 	}
-	rawName := it.Name
-	if strings.TrimSpace(rawName) == "" && dev != nil {
-		rawName = dev.Name
+	rawName := it.DisplayName
+	if strings.TrimSpace(rawName) == "" {
+		rawName = it.Name
 	}
 	mc := config.ModelConfig{
 		ID:            it.ID,
@@ -735,12 +697,8 @@ func ToModelConfigWithCatalog(it ModelItem, dev *ModelsDevRecord) config.ModelCo
 		DefaultMaxOut: min(32768, maxOut),
 		SupportsTools: it.SupportsTools == nil || *it.SupportsTools,
 	}
-	if IsReasoningModelWithDev(it, dev) {
-		devProv := ""
-		if dev != nil {
-			devProv = dev.Provider
-		}
-		efforts, def, canDisable := ThinkingCapabilityWithProvider(it, devProv)
+	if IsReasoningModel(it) {
+		efforts, def, canDisable := ThinkingCapability(it)
 		mc.Reasoning = true
 		mc.Thinking = config.ThinkingConfig{
 			Mode:         "enabled",
@@ -831,9 +789,9 @@ func MergeModels(existing []config.ModelConfig, fetched []config.ModelConfig, en
 	return out
 }
 
-func defaultEffortForModel(id, provider string, efforts []string) string {
+func defaultEffortForModel(id string, efforts []string) string {
 	n := NormalizeModelID(id)
-	fam := ModelFamilyWithProvider(n, provider)
+	fam := ModelFamily(n)
 	preferred := ""
 	switch fam {
 	case "gemini":
@@ -861,15 +819,9 @@ func defaultEffortForModel(id, provider string, efforts []string) string {
 	return "high"
 }
 
-// ThinkingCapability resolves (efforts, defaultEffort, canDisable) with the
-// same precedence as dsh-dc-ai-api: explicit gateway metadata → vendor ladder.
+// ThinkingCapability resolves (efforts, defaultEffort, canDisable) from explicit
+// gateway metadata first, then the vendor ladder.
 func ThinkingCapability(it ModelItem) ([]string, string, bool) {
-	return ThinkingCapabilityWithProvider(it, "")
-}
-
-// ThinkingCapabilityWithProvider resolves thinking capabilities using an
-// optional models.dev provider fallback.
-func ThinkingCapabilityWithProvider(it ModelItem, provider string) ([]string, string, bool) {
 	raw := append(append([]string{}, it.ReasoningOptions...), it.ReasoningEfforts...)
 	if declared := FilterEfforts(raw); len(declared) > 0 {
 		canDisable := contains(raw, "none")
@@ -878,13 +830,13 @@ func ThinkingCapabilityWithProvider(it ModelItem, provider string) ([]string, st
 		case def == "none" && canDisable:
 		case contains(declared, def):
 		default:
-			def = defaultEffortForModel(it.ID, provider, declared)
+			def = defaultEffortForModel(it.ID, declared)
 		}
 		return declared, def, canDisable
 	}
-	efforts := VendorEffortsWithProvider(it.ID, provider)
+	efforts := VendorEfforts(it.ID)
 	if len(efforts) == 0 {
 		return []string{"high"}, "high", true
 	}
-	return efforts, defaultEffortForModel(it.ID, provider, efforts), VendorCanDisableWithProvider(it.ID, provider)
+	return efforts, defaultEffortForModel(it.ID, efforts), VendorCanDisable(it.ID)
 }

@@ -1545,11 +1545,7 @@ const HTML = `<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <div class="ch"><span class="ch-title">Catalog &amp; network</span></div>
-        <div class="toggle-row">
-          <div><div class="toggle-label">Enrich capabilities from models.dev</div><div class="mut">On: refine vision and token limits from the public models.dev catalog. Off: use DC AI gateway metadata only.</div></div>
-          <label class="switch"><input type="checkbox" id="cat-modelsdev" class="cfg" checked aria-label="Enrich capabilities from models.dev" /><span class="switch-track" aria-hidden="true"></span></label>
-        </div>
+        <div class="ch"><span class="ch-title">Network</span></div>
         <div class="toggle-row">
           <div><div class="toggle-label">Allow private / LAN gateway address</div><div class="mut">Turn on only if you self-host the gateway on a private IP (HTTP). Leave off for public HTTPS gateways.</div></div>
           <label class="switch"><input type="checkbox" id="srv-lan" class="cfg" aria-label="Allow private or LAN gateway address" /><span class="switch-track" aria-hidden="true"></span></label>
@@ -2059,10 +2055,9 @@ function visionModelRefs() {
 }
 function renderSettings() {
   const c = state.config;
-  const sig = JSON.stringify([c.guardrails, c.vision, c.catalog, c.antigravity, c.server, visionModelRefs()]);
+  const sig = JSON.stringify([c.guardrails, c.vision, c.antigravity, c.server, visionModelRefs()]);
   if (sig === state.lastFormSig) return;
   state.lastFormSig = sig;
-  $('#cat-modelsdev').checked = c.catalog?.useModelsDev !== false;
   $('#srv-lan').checked = !!c.server?.allowInsecureLan;
   const g = c.guardrails || {};
   $('#gd-rpm').value = g.maxRequestsPerMinute ?? '';
@@ -2090,7 +2085,6 @@ function collectSettings() {
     maxRequestsPerMinute: num('#gd-rpm'), maxConcurrent: num('#gd-concurrent'),
     maxRetries: num('#gd-retries'),
   });
-  c.catalog = Object.assign({}, c.catalog, { useModelsDev: $('#cat-modelsdev').checked });
   c.server = Object.assign({}, c.server, { port: num('#srv-port') || c.server.port, allowInsecureLan: $('#srv-lan').checked });
   c.vision = { autoRoute: $('#vs-route').checked, model: $('#vs-model').value };
   c.antigravity = Object.assign({}, c.antigravity, {

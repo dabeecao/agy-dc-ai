@@ -23,22 +23,11 @@ const (
 type Config struct {
 	SchemaVersion int               `json:"schemaVersion"`
 	Server        ServerConfig      `json:"server"`
-	Catalog       CatalogConfig     `json:"catalog,omitempty"`
 	Providers     []ProviderConfig  `json:"providers"`
 	Guardrails    GuardrailConfig   `json:"guardrails"`
 	Vision        VisionConfig      `json:"vision"`
 	Antigravity   AntigravityConfig `json:"antigravity"`
 	UpdatedAt     time.Time         `json:"updatedAt,omitempty"`
-}
-
-// CatalogConfig controls model capability enrichment.
-type CatalogConfig struct {
-	UseModelsDev *bool `json:"useModelsDev,omitempty"` // nil = true (enrich from models.dev)
-}
-
-// UseModelsDev reports whether models.dev enrichment is enabled (default true).
-func (c Config) UseModelsDev() bool {
-	return c.Catalog.UseModelsDev == nil || *c.Catalog.UseModelsDev
 }
 
 type ServerConfig struct {

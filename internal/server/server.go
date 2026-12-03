@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"agy-dc-ai/internal/config"
-	"agy-dc-ai/internal/dcai"
 	"agy-dc-ai/internal/router"
 	"agy-dc-ai/internal/telemetry"
 	"agy-dc-ai/internal/updater"
@@ -21,17 +20,16 @@ import (
 var Version = "dev"
 
 type Server struct {
-	store          *config.Store
-	guard          *router.Guard
-	telemetry      *telemetry.Store
-	cloudCode      *cloudCodeClient
-	httpClient     *http.Client
-	startedAt      time.Time
-	mux            *http.ServeMux
-	billing        billingCache
-	update         updateCache
-	updateCheck    func(ctx context.Context) (updater.CheckResult, error)
-	modelsDevFetch func(ctx context.Context) (*dcai.ModelsDevIndex, error)
+	store      *config.Store
+	guard      *router.Guard
+	telemetry  *telemetry.Store
+	cloudCode  *cloudCodeClient
+	httpClient *http.Client
+	startedAt  time.Time
+	mux        *http.ServeMux
+	billing    billingCache
+	update     updateCache
+	updateCheck func(ctx context.Context) (updater.CheckResult, error)
 }
 
 func New(store *config.Store, tel *telemetry.Store) *Server {
@@ -90,9 +88,6 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 		},
 	}
 
-	s.modelsDevFetch = func(ctx context.Context) (*dcai.ModelsDevIndex, error) {
-		return dcai.FetchModelsDev(ctx, s.modelsDevClient())
-	}
 	s.updateCheck = func(ctx context.Context) (updater.CheckResult, error) {
 		res, _, err := updater.Check(ctx, updater.Options{
 			CurrentVersion: Version,
@@ -106,21 +101,6 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 
 	s.registerRoutes()
 	return s
-}
-
-func (s *Server) modelsDevClient() *http.Client {
-	return &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("stopped after 3 redirects")
-			}
-			if req.URL == nil {
-				return errors.New("redirect missing target URL")
-			}
-			return config.ValidateUpstreamURL(req.URL.String(), false)
-		},
-	}
 }
 
 func (s *Server) Handler() http.Handler {

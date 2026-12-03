@@ -6,7 +6,7 @@ Use **[DC AI Gateway](https://dc-ai.dabeecao.org)** models (`https://dc-ai.dabee
 
 ## Features
 
-- **One key, all models.** Fetches `/v1/models` (or `/v1beta/models` on Gemini wire) from DC AI, filters out embeddings/TTS/image models, enriches vision & token limits from [`models.dev`](https://models.dev) (6h cache with ETag; toggleable in **Studio → Settings**), and syncs the rest into Antigravity. `Refresh` keeps your on/off choices.
+- **One key, all models.** Fetches `/v1/models` (or `/v1beta/models` on Gemini wire) from DC AI, filters out embeddings/TTS/image models, reads vision, tool-calling, thinking support, and token limits directly from DC AI's gateway metadata, and syncs the rest into Antigravity. `Refresh` keeps your on/off choices.
 - **Four wire protocols — switch anytime.** Pick `openai-responses` (default), `openai-completions`, `anthropic-messages`, or `google-generative-ai` in **Studio → Account** (or `agy-dc-ai models endpoint …`):
 
   | Protocol | Client endpoint | Auth header | Thinking control |
@@ -155,7 +155,7 @@ make cross    # release binaries + SHA256SUMS.txt
 
 ## DC AI Plugins
 
-All official plugins for the **[DC AI Gateway](https://dc-ai.dabeecao.org)** share the same per-family reasoning ladders, [`models.dev`](https://models.dev) capability enrichment, quota & billing dashboard, and URL/SSRF validation defaults:
+All official plugins for the **[DC AI Gateway](https://dc-ai.dabeecao.org)** read model capabilities directly from the gateway's `/v1/models` catalog and share the same per-family reasoning ladders, quota & billing dashboard, and URL/SSRF validation defaults:
 
 | Plugin | Client | Wire protocols | Highlights |
 | --- | --- | --- | --- |

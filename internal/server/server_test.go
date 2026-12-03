@@ -348,7 +348,6 @@ func TestDiscoverModelsDraftProbeAndSyncSave(t *testing.T) {
 	}
 	tel := telemetry.NewStore(t.TempDir())
 	srv := New(store, tel)
-	srv.modelsDevFetch = nil
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -488,7 +487,6 @@ func TestDCAIRefreshTestToolsAndClaudeReasoning(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	srv := New(store, telemetry.NewStore(filepath.Join(home, "data")))
-	srv.modelsDevFetch = nil
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -973,7 +971,6 @@ func TestAnthropicAndGoogleProtocols(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
-	srv.modelsDevFetch = nil
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 

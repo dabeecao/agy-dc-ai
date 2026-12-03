@@ -82,6 +82,7 @@ func TestToModelConfigInfersCapabilities(t *testing.T) {
 
 func TestToModelConfigPrefersGatewayMetadata(t *testing.T) {
 	f := false
+	tr := true
 	m := ToModelConfig(ModelItem{
 		ID: "custom-model", Name: "Custom", ContextLength: 64000, MaxTokens: 8000, Vision: &f,
 		ReasoningOptions: []string{"none", "high", "low"}, DefaultReasoningEffort: "low",
@@ -91,6 +92,30 @@ func TestToModelConfigPrefersGatewayMetadata(t *testing.T) {
 	}
 	if !reflect.DeepEqual(m.Thinking.Efforts, []string{"low", "high"}) || m.Thinking.DefaultLevel != "low" || !m.Thinking.CanDisable {
 		t.Fatalf("unexpected thinking: %+v", m.Thinking)
+	}
+
+	// Verify DC AI gateway native /v1/models schema (modalities, max_output_tokens, supports_tools, supports_thinking)
+	enriched := ToModelConfig(ModelItem{
+		ID:               "custom-reasoner",
+		ContextLength:    200000,
+		MaxOutputTokens:  32000,
+		SupportsThinking: &tr,
+		SupportsTools:    &f,
+		Modalities:       &modalities{Input: []string{"text", "image"}, Output: []string{"text"}},
+	})
+	if enriched.ContextWindow != 200000 || enriched.MaxTokens != 32000 || enriched.SupportsTools || !enriched.Reasoning || !enriched.SupportsMedia("image") {
+		t.Fatalf("unexpected enriched gateway model config: %+v", enriched)
+	}
+
+	// Standalone image output modality is filtered by ParseModelList / IsImageModel.
+	items, err := ParseModelList([]byte(`{"data":[
+		{"id":"custom-render","modalities":{"input":["text"],"output":["image"]}},
+		{"id":"custom-chat","modalities":{"input":["text"],"output":["text"]}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "custom-chat" {
+		t.Fatalf("expected non-text output model filtered, got %+v", items)
 	}
 }
 
