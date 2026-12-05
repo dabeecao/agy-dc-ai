@@ -23,7 +23,7 @@ import (
 	"agy-dc-ai/internal/telemetry"
 )
 
-var version = "0.2.1"
+var version = "0.2.2"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -433,14 +433,21 @@ func cmdLaunchAgy(args []string) error {
 	if err != nil {
 		return err
 	}
-	base := antigravity.EndpointBase(store.Get())
+	cfg := store.Get()
+	base := antigravity.EndpointBase(cfg)
+	settings, finalArgs, err := agySessionSettings(cfg, args)
+	if err != nil {
+		return err
+	}
 
-	// Quick liveness check
 	client := &http.Client{Timeout: 2 * time.Second}
-	if resp, err := client.Get(base + "/healthz"); err != nil {
-		return fmt.Errorf("agy-dc-ai gateway is not running at %s — start it with `agy-dc-ai serve` or `agy-dc-ai install`", base)
-	} else {
-		resp.Body.Close()
+	resp, err := client.Get(base + "/healthz")
+	if err != nil {
+		return fmt.Errorf("agy-dc-ai gateway is not running at %s; start it with `agy-dc-ai serve` or `agy-dc-ai install`: %w", base, err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("agy-dc-ai gateway at %s returned %s from /healthz", base, resp.Status)
 	}
 
 	agyBin, err := exec.LookPath("agy")
@@ -448,27 +455,20 @@ func cmdLaunchAgy(args []string) error {
 		return fmt.Errorf("`agy` CLI not found in PATH: %w", err)
 	}
 
-	hasModelFlag := false
-	for _, a := range args {
-		if a == "--model" || strings.HasPrefix(a, "--model=") {
-			hasModelFlag = true
-			break
-		}
+	file, err := os.CreateTemp("", "agy-dc-ai-settings-*.json")
+	if err != nil {
+		return fmt.Errorf("create agy session settings: %w", err)
 	}
-	finalArgs := append([]string{}, args...)
-	if !hasModelFlag {
-		defModel := ""
-		for _, m := range dcaiProvider(store.Get()).Models {
-			if m.Enabled {
-				defModel = m.Alias
-				break
-			}
-		}
-		if defModel != "" {
-			finalArgs = append([]string{"--model", defModel}, finalArgs...)
-		}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(settings)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return fmt.Errorf("write agy session settings: %w", writeErr)
 	}
-
+	if closeErr != nil {
+		return fmt.Errorf("close agy session settings: %w", closeErr)
+	}
+	finalArgs = append([]string{"--settings", file.Name()}, finalArgs...)
 	cmd := exec.Command(agyBin, finalArgs...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
@@ -476,10 +476,109 @@ func cmdLaunchAgy(args []string) error {
 	cmd.Env = append(os.Environ(),
 		"GEMINI_API_KEY=agy-dc-ai-local",
 		"GOOGLE_GEMINI_BASE_URL="+base,
-		"GEMINI_API_BASE_URL="+base,
 		"AGY_DC_AI_ACTIVE=1",
 	)
 	return cmd.Run()
+}
+
+func agySessionSettings(cfg config.Config, args []string) ([]byte, []string, error) {
+	models := antigravity.BuildSessionCustomModels(cfg)
+	var settingsArg string
+	var hasSettings, hasModel bool
+	forward := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			forward = append(forward, args[i:]...)
+			break
+		}
+		name, value, hasValue := strings.Cut(arg, "=")
+		switch name {
+		case "--settings", "-settings", "--model", "-model":
+			if !hasValue {
+				if i+1 == len(args) || args[i+1] == "--" {
+					return nil, nil, fmt.Errorf("%s requires a value", name)
+				}
+				i++
+				value = args[i]
+			}
+			if name == "--settings" || name == "-settings" {
+				settingsArg, hasSettings = value, true
+				continue
+			}
+			hasModel = true
+			if _, ok := models[config.DefaultModelPrefix+value]; ok {
+				value = config.DefaultModelPrefix + value
+			}
+			forward = append(forward, name+"="+value)
+		default:
+			forward = append(forward, arg)
+			// Do not interpret forwarded flag values as launcher options.
+			if !hasValue && i+1 < len(args) {
+				switch strings.TrimLeft(name, "-") {
+				case "add-dir", "agent", "conversation", "effort", "i", "input-format", "json-schema", "log-file", "mode", "output-format", "p", "print", "print-timeout", "project", "prompt", "prompt-interactive", "r", "resume":
+					i++
+					forward = append(forward, args[i])
+				}
+			}
+		}
+	}
+	settings := make(map[string]any)
+	if hasSettings {
+		raw := []byte(strings.TrimSpace(settingsArg))
+		if len(raw) == 0 {
+			return nil, nil, fmt.Errorf("--settings requires a JSON object or file path")
+		}
+		if raw[0] != '{' {
+			var err error
+			raw, err = os.ReadFile(settingsArg)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read --settings: %w", err)
+			}
+		}
+		if err := json.Unmarshal(raw, &settings); err != nil {
+			return nil, nil, fmt.Errorf("parse --settings: %w", err)
+		}
+		if settings == nil {
+			return nil, nil, fmt.Errorf("--settings must be a JSON object")
+		}
+	}
+	settings["modelProvider"] = "gemini"
+	if len(models) > 0 {
+		cmc, _ := settings["customModelsConfig"].(map[string]any)
+		if cmc == nil {
+			if settings["customModelsConfig"] != nil {
+				return nil, nil, fmt.Errorf("--settings customModelsConfig must be a JSON object")
+			}
+			cmc = make(map[string]any)
+		}
+		custom, _ := cmc["customModels"].(map[string]any)
+		if custom == nil {
+			if cmc["customModels"] != nil {
+				return nil, nil, fmt.Errorf("--settings customModelsConfig.customModels must be a JSON object")
+			}
+			custom = make(map[string]any)
+		}
+		for key, model := range models {
+			custom[key] = model
+		}
+		cmc["customModels"] = custom
+		settings["customModelsConfig"] = cmc
+	}
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode agy session settings: %w", err)
+	}
+	if !hasModel {
+		for _, m := range dcaiProvider(cfg).Models {
+			key := antigravity.CLIModelKey(m)
+			if _, ok := models[key]; m.Enabled && ok {
+				forward = append([]string{"--model", key}, forward...)
+				break
+			}
+		}
+	}
+	return raw, forward, nil
 }
 
 func cmdInstallPlugin(args []string) error {

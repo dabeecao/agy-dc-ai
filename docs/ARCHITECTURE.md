@@ -57,10 +57,12 @@ Everything else — including all prompts for native Google models — is passed
 | Surface | Mechanism |
 |---|---|
 | Desktop App 2.0 | Fail-safe shell env hook (`CLOUD_CODE_URL`, `GOOGLE_GEMINI_BASE_URL`, `AICODE_ENDPOINT_URL`) active only while Antigravity resolves its environment and the gateway is healthy |
-| CLI (`agy`) | `customModelsConfig.customModels` in `~/.gemini/antigravity-cli/settings.json` |
+| CLI (`agy`) | `customModelsConfig.customModels` in `~/.gemini/antigravity-cli/settings.json`, an object keyed by `dcai/<alias>` with `modelName` (the local Gemini model URL) and `label` |
 | Antigravity IDE | `jetski.cloudCodeUrl` + `codeiumDev.languageServerEnv` in the IDE user `settings.json` (JSONC-safe, never overwrites a real user key) |
 
 `ApplySync` reports `settingsChanged` only when bytes on disk actually changed, so the Studio shows a restart hint only when needed.
+
+`agy-dc-ai agy` uses a temporary `--settings` file with `modelProvider: "gemini"` and bare gateway model references. The launcher supplies the base URL separately via `GOOGLE_GEMINI_BASE_URL`, so Antigravity does not put an endpoint URL into the model ID. It does not modify the global CLI settings or sign-in provider.
 
 ## 2. Plugin (`plugin/`)
 

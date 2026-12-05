@@ -100,7 +100,15 @@ agy-dc-ai test-tools --model deepseek-v4-flash
 agy-dc-ai doctor
 ```
 
-Pick a model in Antigravity, or call it explicitly with an effort suffix, e.g. `dcai/claude-sonnet-4-6@max` via the `agy` CLI (`agy-dc-ai agy --model claude-sonnet-4-6`).
+Pick a model in Antigravity, or run it from the CLI:
+
+```bash
+agy-dc-ai agy --model claude-sonnet-4-6 --effort max
+```
+
+To pick a DC AI model interactively, start `agy-dc-ai agy` and enter `/model`. Starting plain `agy` in its default Google sign-in mode may not show those models even after sync. The wrapper also accepts the namespaced ID (`dcai/claude-sonnet-4-6`) and routes only that session through the local gateway.
+
+With `agy` 1.5.25, `agy-dc-ai sync-antigravity` writes the CLI custom models as an object keyed by ID and migrates the legacy array without changing your global sign-in provider. If `agy` already quarantined the old file, re-run sync with the updated binary to repopulate the gateway models. Antigravity Desktop uses a separate integration and can be started normally.
 
 ## CLI
 

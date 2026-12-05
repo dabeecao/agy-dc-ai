@@ -15,25 +15,24 @@ import (
 	"agy-dc-ai/internal/config"
 )
 
-// CustomModelEntry matches Antigravity CLI's exact customModelsConfig.customModels
-// array entry schema (modelName + label).
+// CustomModelEntry is the value of an entry keyed by CLI model ID.
 type CustomModelEntry struct {
 	ModelName string `json:"modelName"`
 	Label     string `json:"label"`
 }
 
 type SyncStatus struct {
-	SettingsPath    string             `json:"settingsPath"`
-	SettingsExists  bool               `json:"settingsExists"`
-	BackupExists    bool               `json:"backupExists"`
-	SyncedKeys      []string           `json:"syncedKeys"`
-	PendingKeys     []string           `json:"pendingKeys"`
-	InSync          bool               `json:"inSync"`
-	SettingsChanged bool               `json:"settingsChanged,omitempty"`
-	DesktopHook     DesktopHookStatus  `json:"desktopHook"`
-	IDE             IDESyncStatus      `json:"ide"`
-	Snippet         []CustomModelEntry `json:"snippet"`
-	EndpointBase    string             `json:"endpointBase"`
+	SettingsPath    string                      `json:"settingsPath"`
+	SettingsExists  bool                        `json:"settingsExists"`
+	BackupExists    bool                        `json:"backupExists"`
+	SyncedKeys      []string                    `json:"syncedKeys"`
+	PendingKeys     []string                    `json:"pendingKeys"`
+	InSync          bool                        `json:"inSync"`
+	SettingsChanged bool                        `json:"settingsChanged,omitempty"`
+	DesktopHook     DesktopHookStatus           `json:"desktopHook"`
+	IDE             IDESyncStatus               `json:"ide"`
+	Snippet         map[string]CustomModelEntry `json:"snippet"`
+	EndpointBase    string                      `json:"endpointBase"`
 }
 
 func DefaultSettingsPath() string {
@@ -63,12 +62,27 @@ func EndpointBase(cfg config.Config) string {
 	return fmt.Sprintf("http://%s:%d", host, port)
 }
 
-// BuildCustomModelsList generates the exact customModelsConfig.customModels array
-// exposing only the user's real enabled models (no redundant fast/pro aliases).
-func BuildCustomModelsList(cfg config.Config) []CustomModelEntry {
-	base := EndpointBase(cfg)
+func CLIModelKey(model config.ModelConfig) string {
+	alias := model.Alias
+	if alias == "" {
+		alias = strings.ToLower(model.ID)
+	}
+	return config.DefaultModelPrefix + alias
+}
+
+// BuildSessionCustomModels uses bare model references because the CLI's Gemini
+// provider already gets the base URL from GOOGLE_GEMINI_BASE_URL.
+func BuildSessionCustomModels(cfg config.Config) map[string]CustomModelEntry {
+	return buildCLICustomModels(cfg, "")
+}
+
+func gatewayModelURLPrefix(cfg config.Config) string {
+	return "gemini-api://" + EndpointBase(cfg) + "/models/"
+}
+
+func buildCLICustomModels(cfg config.Config, modelURLPrefix string) map[string]CustomModelEntry {
 	prefix := strings.TrimSpace(cfg.Antigravity.ModelPrefix)
-	out := make([]CustomModelEntry, 0)
+	out := make(map[string]CustomModelEntry)
 
 	for _, p := range cfg.Providers {
 		if !p.Enabled {
@@ -85,10 +99,10 @@ func BuildCustomModelsList(cfg config.Config) []CustomModelEntry {
 			if prefix != "" {
 				label = prefix + label
 			}
-			out = append(out, CustomModelEntry{
-				ModelName: fmt.Sprintf("gemini-api://%s/models/%s", base, m.ID),
+			out[CLIModelKey(m)] = CustomModelEntry{
+				ModelName: modelURLPrefix + p.ID + "/" + m.ID,
 				Label:     label,
-			})
+			}
 		}
 	}
 	return out
@@ -96,7 +110,7 @@ func BuildCustomModelsList(cfg config.Config) []CustomModelEntry {
 
 func GetSyncStatus(cfg config.Config) SyncStatus {
 	path := ResolveSettingsPath(cfg)
-	desired := BuildCustomModelsList(cfg)
+	desired := buildCLICustomModels(cfg, gatewayModelURLPrefix(cfg))
 	base := EndpointBase(cfg)
 	desktop := GetDesktopHookStatus()
 
@@ -127,9 +141,8 @@ func GetSyncStatus(cfg config.Config) SyncStatus {
 		return st
 	}
 
-	existing := extractCustomModelNames(doc)
-	for _, want := range desired {
-		if existing[want.ModelName] {
+	for key, want := range desired {
+		if syncedCLIModel(doc, key, want) {
 			st.SyncedKeys = append(st.SyncedKeys, want.Label)
 		} else {
 			st.PendingKeys = append(st.PendingKeys, want.Label)
@@ -143,7 +156,7 @@ func GetSyncStatus(cfg config.Config) SyncStatus {
 
 // ApplySync enables ALL THREE surfaces:
 //  1. Antigravity Desktop App 2.0 native model dropdown integration (via fail-safe env.sh hook)
-//  2. Antigravity CLI settings.json customModelsConfig.customModels array (with backup, OAuth untouched)
+//  2. Antigravity CLI settings.json customModelsConfig.customModels map (with backup, OAuth untouched)
 //  3. Antigravity IDE user settings.json (jetski.cloudCodeUrl + language server env), when the IDE is installed
 //
 // SyncStatus.SettingsChanged is set to true iff at least one of those three
@@ -199,8 +212,8 @@ func applyCLISettingsWithChange(cfg config.Config) (bool, error) {
 		return false, errors.New("could not determine Antigravity settings.json path")
 	}
 
-	basePrefix := "gemini-api://" + EndpointBase(cfg) + "/models/"
-	desired := BuildCustomModelsList(cfg)
+	basePrefix := gatewayModelURLPrefix(cfg)
+	desired := buildCLICustomModels(cfg, basePrefix)
 
 	// Antigravity (or the user) may rewrite settings.json between our read and
 	// rename without taking our advisory lock. Each attempt re-reads the
@@ -220,6 +233,9 @@ func applyCLISettingsWithChange(cfg config.Config) (bool, error) {
 			if uerr := json.Unmarshal(raw, &doc); uerr != nil {
 				return changed, fmt.Errorf("parse existing %s: %w", path, uerr)
 			}
+			if doc == nil {
+				return changed, fmt.Errorf("parse existing %s: expected a JSON object", path)
+			}
 			if attempt == 0 {
 				bakPath := path + ".agy-dc-ai.bak"
 				if _, berr := os.Stat(bakPath); errors.Is(berr, os.ErrNotExist) {
@@ -232,30 +248,13 @@ func applyCLISettingsWithChange(cfg config.Config) (bool, error) {
 			return changed, rerr
 		}
 
-		cmc, _ := doc["customModelsConfig"].(map[string]any)
-		if cmc == nil {
-			cmc = map[string]any{}
+		updated, err := updateCLIModels(doc, basePrefix, desired)
+		if err != nil {
+			return changed, fmt.Errorf("update %s: %w", path, err)
 		}
-		// Keep non-agy-dc-ai entries from the freshest file.
-		kept := make([]any, 0)
-		if arr, ok := cmc["customModels"].([]any); ok {
-			for _, item := range arr {
-				if m, ok := item.(map[string]any); ok {
-					if mn, _ := m["modelName"].(string); strings.HasPrefix(mn, basePrefix) {
-						continue
-					}
-				}
-				kept = append(kept, item)
-			}
+		if !updated {
+			return changed, nil
 		}
-		for _, entry := range desired {
-			kept = append(kept, map[string]any{
-				"modelName": entry.ModelName,
-				"label":     entry.Label,
-			})
-		}
-		cmc["customModels"] = kept
-		doc["customModelsConfig"] = cmc
 
 		b, err := marshalIndentedJSON(doc)
 		if err != nil {
@@ -285,10 +284,9 @@ func applyCLISettingsWithChange(cfg config.Config) (bool, error) {
 			}
 			return changed, fmt.Errorf("parse written %s: file corrupted by concurrent writer", path)
 		}
-		names := extractCustomModelNames(check)
 		verified := true
-		for _, entry := range desired {
-			if !names[entry.ModelName] {
+		for key, entry := range desired {
+			if !syncedCLIModel(check, key, entry) {
 				verified = false
 				break
 			}
@@ -340,34 +338,14 @@ func RemoveSync(cfg config.Config) (SyncStatus, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return SyncStatus{}, err
 	}
-	cmc, ok := doc["customModelsConfig"].(map[string]any)
-	if !ok || cmc == nil {
+	updated, err := updateCLIModels(doc, gatewayModelURLPrefix(cfg), nil)
+	if err != nil {
+		return SyncStatus{}, fmt.Errorf("update %s: %w", path, err)
+	}
+	if !updated {
 		st := GetSyncStatus(cfg)
 		st.SettingsChanged = desktopChanged || ideChanged
 		return st, nil
-	}
-
-	basePrefix := "gemini-api://" + EndpointBase(cfg) + "/models/"
-	kept := make([]any, 0)
-	if arr, ok := cmc["customModels"].([]any); ok {
-		for _, item := range arr {
-			if m, ok := item.(map[string]any); ok {
-				if mn, _ := m["modelName"].(string); strings.HasPrefix(mn, basePrefix) {
-					continue
-				}
-			}
-			kept = append(kept, item)
-		}
-	}
-	if len(kept) == 0 {
-		delete(cmc, "customModels")
-	} else {
-		cmc["customModels"] = kept
-	}
-	if len(cmc) == 0 {
-		delete(doc, "customModelsConfig")
-	} else {
-		doc["customModelsConfig"] = cmc
 	}
 
 	cliChanged, err := writeJSONAtomicIfChanged(path, doc)
@@ -490,22 +468,75 @@ func desktopHookRemoveCandidatePaths() []string {
 	return paths
 }
 
-func extractCustomModelNames(doc map[string]any) map[string]bool {
-	out := map[string]bool{}
-	cmc, ok := doc["customModelsConfig"].(map[string]any)
-	if !ok {
-		return out
-	}
-	if arr, ok := cmc["customModels"].([]any); ok {
-		for _, item := range arr {
-			if m, ok := item.(map[string]any); ok {
-				if mn, _ := m["modelName"].(string); mn != "" {
-					out[mn] = true
-				}
-			}
+func syncedCLIModel(doc map[string]any, key string, want CustomModelEntry) bool {
+	cmc, _ := doc["customModelsConfig"].(map[string]any)
+	models, _ := cmc["customModels"].(map[string]any)
+	entry, _ := models[key].(map[string]any)
+	return entry["modelName"] == want.ModelName && entry["label"] == want.Label
+}
+
+func updateCLIModels(doc map[string]any, basePrefix string, desired map[string]CustomModelEntry) (bool, error) {
+	cmc, _ := doc["customModelsConfig"].(map[string]any)
+	if cmc == nil {
+		if doc["customModelsConfig"] != nil {
+			return false, errors.New("customModelsConfig must be a JSON object")
 		}
+		cmc = make(map[string]any)
 	}
-	return out
+	kept := make(map[string]any)
+	updated := len(desired) > 0
+	switch models := cmc["customModels"].(type) {
+	case nil:
+	case map[string]any:
+		for key, item := range models {
+			entry, _ := item.(map[string]any)
+			name, _ := entry["modelName"].(string)
+			if strings.HasPrefix(key, config.DefaultModelPrefix) && strings.HasPrefix(name, basePrefix) {
+				updated = true
+				continue
+			}
+			kept[key] = item
+		}
+	case []any:
+		// Migrate the array written by older gateway versions without losing user models.
+		updated = true
+		for i, item := range models {
+			entry, _ := item.(map[string]any)
+			name, _ := entry["modelName"].(string)
+			if strings.TrimSpace(name) == "" {
+				return false, fmt.Errorf("customModels[%d]: modelName is required for migration", i)
+			}
+			if strings.HasPrefix(name, basePrefix) {
+				continue
+			}
+			if _, exists := kept[name]; exists {
+				return false, fmt.Errorf("customModels: duplicate modelName %q in legacy array", name)
+			}
+			kept[name] = item
+		}
+	default:
+		return false, errors.New("customModels must be a JSON object or a legacy array")
+	}
+	if !updated {
+		return false, nil
+	}
+	for key, entry := range desired {
+		if _, exists := kept[key]; exists {
+			return false, fmt.Errorf("customModels: key %q is already used by a different model", key)
+		}
+		kept[key] = entry
+	}
+	if len(kept) == 0 {
+		delete(cmc, "customModels")
+	} else {
+		cmc["customModels"] = kept
+	}
+	if len(cmc) == 0 {
+		delete(doc, "customModelsConfig")
+	} else {
+		doc["customModelsConfig"] = cmc
+	}
+	return true, nil
 }
 
 func marshalIndentedJSON(doc any) ([]byte, error) {

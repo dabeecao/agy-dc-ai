@@ -18,7 +18,11 @@ func TestApplyAndRemoveSyncPreservesUserSettings(t *testing.T) {
 	initial := `{
   "allowNonWorkspaceAccess": true,
   "model": "Gemini 4 Neon (High)",
-  "trustedWorkspaces": ["/home/lucas/Documents/agy-dc-ai"]
+  "modelProvider": "google",
+  "customModelsConfig": {"customModels": [
+    {"modelName":"gemini-api://https://example.com/models/user-model","label":"User Model","thinkingLevel":"high"},
+    {"modelName":"` + gatewayModelURLPrefix(cfg) + `stale-model","label":"Old gateway model"}
+  ]}
 }`
 	if err := os.WriteFile(settingsPath, []byte(initial), 0o600); err != nil {
 		t.Fatalf("write initial settings: %v", err)
@@ -67,17 +71,35 @@ func TestApplyAndRemoveSyncPreservesUserSettings(t *testing.T) {
 		t.Fatalf("expected 2 synced models (MiniMax & Qwen) and backup, got %+v", st)
 	}
 
-	// Ensure original user settings were untouched AND customModels is a JSON array
-	raw, _ := os.ReadFile(settingsPath)
-	var doc map[string]any
-	_ = json.Unmarshal(raw, &doc)
-	if doc["model"] != "Gemini 4 Neon (High)" {
-		t.Fatalf("user model setting was clobbered: %+v", doc)
+	readSettings := func() map[string]any {
+		t.Helper()
+		raw, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	doc := readSettings()
+	if doc["model"] != "Gemini 4 Neon (High)" || doc["modelProvider"] != "google" {
+		t.Fatalf("user model or provider setting was clobbered: %+v", doc)
 	}
 	cmc := doc["customModelsConfig"].(map[string]any)
-	arr, ok := cmc["customModels"].([]any)
-	if !ok || len(arr) != 2 {
-		t.Fatalf("expected customModels to be JSON array of length 2, got %#v", cmc["customModels"])
+	models, ok := cmc["customModels"].(map[string]any)
+	userKey := "gemini-api://https://example.com/models/user-model"
+	if !ok || len(models) != 3 {
+		t.Fatalf("expected two gateway models and the migrated user model in an object, got %#v", cmc["customModels"])
+	}
+	entry, _ := models["dcai/minimax-m3.1-flash"].(map[string]any)
+	if entry["modelName"] != gatewayModelURLPrefix(cfg)+"minimax/MiniMax-M3.1-Flash" || entry["label"] != "MiniMax M3.1 Flash" {
+		t.Fatalf("wrong model entry: %#v", entry)
+	}
+	backup, err := os.ReadFile(settingsPath + ".agy-dc-ai.bak")
+	if err != nil || string(backup) != initial {
+		t.Fatalf("legacy settings backup did not preserve original bytes: %v", err)
 	}
 
 	// Remove sync and verify cleanup
@@ -88,11 +110,14 @@ func TestApplyAndRemoveSyncPreservesUserSettings(t *testing.T) {
 	if len(st2.SyncedKeys) != 0 {
 		t.Fatalf("expected 0 synced keys after remove, got %+v", st2)
 	}
-	raw2, _ := os.ReadFile(settingsPath)
-	var doc2 map[string]any
-	_ = json.Unmarshal(raw2, &doc2)
+	doc2 := readSettings()
 	if doc2["allowNonWorkspaceAccess"] != true {
 		t.Fatalf("user setting lost after remove")
+	}
+	remaining := doc2["customModelsConfig"].(map[string]any)["customModels"].(map[string]any)
+	userModel, _ := remaining[userKey].(map[string]any)
+	if len(remaining) != 1 || userModel["label"] != "User Model" || userModel["thinkingLevel"] != "high" {
+		t.Fatalf("user model was lost or altered, or a gateway model survived removal: %#v", remaining)
 	}
 }
 

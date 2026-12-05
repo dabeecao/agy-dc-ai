@@ -1,7 +1,7 @@
 {
   "name": "agy-dc-ai",
   "displayName": "DC AI for Antigravity",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "DC AI Studio sidecar for Antigravity: connect your DC AI API key, auto-load every DC AI model (with per-family reasoning efforts) into the model picker, Orchestrator/Executor slots and /swarm, plus live usage and read-only MCP telemetry.",
   "author": {
     "name": "dabeecao",

@@ -97,18 +97,9 @@ func TestApplySyncConcurrentNoLostUpdate(t *testing.T) {
 		t.Fatalf("user settings lost during concurrent sync: %v", doc)
 	}
 	cmc, _ := doc["customModelsConfig"].(map[string]any)
-	arr, _ := cmc["customModels"].([]any)
-	if len(arr) != 1 {
-		t.Fatalf("expected exactly 1 custom model (one atomic config), got %d: %#v", len(arr), arr)
-	}
-	seen := map[string]bool{}
-	for _, item := range arr {
-		m, _ := item.(map[string]any)
-		mn, _ := m["modelName"].(string)
-		if seen[mn] {
-			t.Fatalf("duplicate custom model entry after concurrent sync: %s", mn)
-		}
-		seen[mn] = true
+	models, _ := cmc["customModels"].(map[string]any)
+	if len(models) != 1 {
+		t.Fatalf("expected exactly 1 custom model (one atomic config), got %d: %#v", len(models), models)
 	}
 	// A subsequent ApplySync must fully replace the model set: no leftover
 	// entries from the racing writers (lost-update / merge symptom).
@@ -125,9 +116,9 @@ func TestApplySyncConcurrentNoLostUpdate(t *testing.T) {
 	var doc2 map[string]any
 	_ = json.Unmarshal(raw2, &doc2)
 	cmc2, _ := doc2["customModelsConfig"].(map[string]any)
-	arr2, _ := cmc2["customModels"].([]any)
-	if len(arr2) != 1 {
-		t.Fatalf("stale entries survived final sync: %#v", arr2)
+	models2, _ := cmc2["customModels"].(map[string]any)
+	if len(models2) != 1 {
+		t.Fatalf("stale entries survived final sync: %#v", models2)
 	}
 }
 
