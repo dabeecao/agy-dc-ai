@@ -155,6 +155,7 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/CROSS_PLATFORM.md
 
 ```bash
 make test     # sync embedded plugin + go test -race ./...
+node --test internal/plugin/studio.test.mjs  # test the Studio's generated browser script
 make build
 make cross    # release binaries + SHA256SUMS.txt
 ```

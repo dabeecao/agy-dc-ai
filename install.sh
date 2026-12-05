@@ -150,7 +150,7 @@ if [ "${USE_SOURCE}" -eq 1 ]; then
   cp -r "${REPO_DIR}/plugin/." "${REPO_DIR}/internal/plugin/dist/"
 
   VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${REPO_DIR}/plugin/plugin.json" | head -n 1)"
-  [ -n "${VERSION}" ] || VERSION="0.2.2"
+  [ -n "${VERSION}" ] || VERSION="0.2.3"
 
   echo "==> Building agy-dc-ai v${VERSION} from source..."
   (cd "${REPO_DIR}" && go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o "${TMP_BIN}" ./cmd/agy-dc-ai)

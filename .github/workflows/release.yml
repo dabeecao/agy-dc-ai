@@ -65,6 +65,7 @@ jobs:
         shell: bash
         run: |
           node --check plugin/sidecars/dcai_studio/main.mjs
+          node --test internal/plugin/studio.test.mjs
           bash -n install.sh
 
       - name: Cross-compile release binaries

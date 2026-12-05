@@ -2117,7 +2117,7 @@ async function applySync(action) {
 }
 
 /* ---------- Updates ---------- */
-function safeHTTPSUrl(u) { return (typeof u === 'string' && /^https:\/\/\S+$/i.test(u.trim())) ? u.trim() : ''; }
+function safeHTTPSUrl(u) { return (typeof u === 'string' && /^https:\\/\\/\\S+$/i.test(u.trim())) ? u.trim() : ''; }
 
 async function checkUpdate(force = false) {
   if (state.updateLoading) return;
