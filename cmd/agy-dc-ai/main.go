@@ -23,7 +23,7 @@ import (
 	"agy-dc-ai/internal/telemetry"
 )
 
-var version = "0.2.3"
+var version = "0.2.4"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -56,6 +56,8 @@ func main() {
 		err = cmdDoctor(args)
 	case "install":
 		err = cmdInstall(args)
+	case "repair":
+		err = cmdRepair(args)
 	case "uninstall":
 		err = cmdUninstall(args)
 	case "install-plugin":
@@ -100,7 +102,8 @@ Usage:
   agy-dc-ai install [--sync]                                       Install background service (systemd / launchd / Windows)
   agy-dc-ai install-plugin [--source ./plugin]                     Install DC AI Studio plugin (Sidecar UI, MCP, Rules, Skill)
   agy-dc-ai update [--check] [--version vX.Y.Z] [--force] [--json] Check or install the latest release binary
-  agy-dc-ai uninstall [--keep-settings] [--purge]                  Remove service (--purge also deletes vault, metrics & plugin)
+  agy-dc-ai repair                                               Restore plugin, sync settings and restart gateway
+  agy-dc-ai uninstall [--keep-settings | --purge --yes]           Remove service and plugin; purge also deletes local data
   agy-dc-ai mcp                                                    Run stdio MCP telemetry server for Antigravity
 `, version)
 }
@@ -177,18 +180,21 @@ func cmdSyncAntigravity(args []string) error {
 		return err
 	}
 	cfg := store.Get()
+	persist := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name != "unlock-orchestrator" {
 			return
 		}
 		cfg.Antigravity.UnlockOrchestrator = *unlock
-		if serr := store.Save(cfg); serr != nil {
-			fmt.Fprintf(os.Stderr, "! Could not persist unlock-orchestrator: %v\n", serr)
-		} else {
-			pushConfigToRunningGateway(cfg)
-			fmt.Printf("✓ Orchestrator unlock %s (restart Antigravity to apply)\n", map[bool]string{true: "enabled", false: "disabled"}[*unlock])
-		}
+		persist = true
 	})
+	if persist {
+		if err := store.Save(cfg); err != nil {
+			return err
+		}
+		pushConfigToRunningGateway(cfg)
+		fmt.Printf("Orchestrator unlock: %t (restart Antigravity to apply)\n", cfg.Antigravity.UnlockOrchestrator)
+	}
 	var st antigravity.SyncStatus
 	if *remove {
 		st, err = antigravity.RemoveSync(cfg)
@@ -388,42 +394,17 @@ func cmdInstall(args []string) error {
 }
 
 func cmdUninstall(args []string) error {
-	fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
-	keep := fs.Bool("keep-settings", false, "Keep customModelsConfig in Antigravity settings.json")
-	purge := fs.Bool("purge", false, "Delete vault config, telemetry data, and installed Antigravity plugin")
-	_ = fs.Parse(args)
-
-	msg, err := antigravity.UninstallService()
-	if err != nil {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	keep := fs.Bool("keep-settings", false, "Keep Antigravity hooks and settings")
+	purge := fs.Bool("purge", false, "Also delete API keys, metrics, backups, logs and installed CLI (requires --yes)")
+	yes := fs.Bool("yes", false, "Confirm permanent data deletion")
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	fmt.Println("✓", msg)
-
-	if !*keep {
-		if store, err := config.NewStore(""); err == nil {
-			if st, rerr := antigravity.RemoveSync(store.Get()); rerr == nil {
-				fmt.Printf("✓ Cleaned agy-dc-ai entries from %s\n", st.SettingsPath)
-			}
-		}
+	if fs.NArg() != 0 || (*purge && *keep) || *purge != *yes {
+		return fmt.Errorf("usage: agy-dc-ai uninstall [--keep-settings | --purge --yes]; purge permanently deletes API keys and backups")
 	}
-
-	if *purge {
-		if cfgDir, err := config.DefaultConfigDir(); err == nil && cfgDir != "" {
-			clean := filepath.Clean(cfgDir)
-			if filepath.Base(clean) == "agy-dc-ai" {
-				_ = os.RemoveAll(clean)
-				fmt.Printf("✓ Purged config & telemetry vault: %s\n", clean)
-			} else {
-				fmt.Fprintf(os.Stderr, "! Skipped unsafe --purge on non-agy-dc-ai dir %q; remove files manually\n", clean)
-			}
-		}
-		if home, err := os.UserHomeDir(); err == nil {
-			plugDir := filepath.Join(home, ".gemini", "config", "plugins", "agy-dc-ai")
-			_ = os.RemoveAll(plugDir)
-			fmt.Printf("✓ Removed Antigravity plugin: %s\n", plugDir)
-		}
-	}
-	return nil
+	return uninstall(*keep, *purge, antigravity.UninstallService)
 }
 
 // cmdLaunchAgy launches an isolated `agy` CLI session routed through our local
@@ -632,7 +613,9 @@ func cmdInstallPlugin(args []string) error {
 			return err
 		}
 	}
-	patchInstalledPluginBinaryPaths(dstDir)
+	if err := patchPluginCommand(dstDir, resolveInstalledBinaryPath(home)); err != nil {
+		return err
+	}
 	fmt.Printf("✓ Installed Antigravity plugin (Sidecar UI, MCP, Rules, Skill) to:\n  %s\n", dstDir)
 	return nil
 }
@@ -659,30 +642,30 @@ func resolveInstalledBinaryPath(home string) string {
 	return ""
 }
 
-func patchInstalledPluginBinaryPaths(dstDir string) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	binPath := resolveInstalledBinaryPath(home)
+func patchPluginCommand(dstDir, binPath string) error {
 	if binPath == "" {
-		return
+		return fmt.Errorf("cannot locate agy-dc-ai executable")
 	}
-
 	mcpPath := filepath.Join(dstDir, "mcp_config.json")
-	if raw, err := os.ReadFile(mcpPath); err == nil {
-		var doc map[string]any
-		if json.Unmarshal(raw, &doc) == nil {
-			if servers, ok := doc["mcpServers"].(map[string]any); ok {
-				if srv, ok := servers["agy-dc-ai-telemetry"].(map[string]any); ok {
-					srv["command"] = binPath
-					if out, err := json.MarshalIndent(doc, "", "  "); err == nil {
-						_ = os.WriteFile(mcpPath, append(out, '\n'), 0o644)
-					}
-				}
-			}
-		}
+	raw, err := os.ReadFile(mcpPath)
+	if err != nil {
+		return err
 	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return err
+	}
+	servers, _ := doc["mcpServers"].(map[string]any)
+	srv, _ := servers["agy-dc-ai-telemetry"].(map[string]any)
+	if srv == nil {
+		return fmt.Errorf("missing telemetry server in %s", mcpPath)
+	}
+	srv["command"] = binPath
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(mcpPath, append(out, '\n'), 0o644)
 }
 
 func copyDir(src, dst string) error {

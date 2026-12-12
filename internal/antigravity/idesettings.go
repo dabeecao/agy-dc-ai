@@ -1,7 +1,6 @@
 package antigravity
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -149,16 +148,13 @@ func ideDocInSync(doc map[string]any, base string) bool {
 // rewritten from a lossy representation: comments are stripped only for
 // parsing, and apply/remove re-serialize the full document.
 func parseIDESettings(raw []byte) (map[string]any, error) {
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err == nil {
+	if doc, err := decodeSettings(raw); err == nil {
 		return doc, nil
 	}
 	cleaned := stripJSONC(string(raw))
-	if err := json.Unmarshal([]byte(cleaned), &doc); err != nil {
+	doc, err := decodeSettings([]byte(cleaned))
+	if err != nil {
 		return nil, fmt.Errorf("parse IDE settings.json: %w", err)
-	}
-	if doc == nil {
-		doc = map[string]any{}
 	}
 	return doc, nil
 }
@@ -271,6 +267,7 @@ func applyIDESettings(cfg config.Config) (bool, error) {
 		return false, err
 	}
 
+	previous := ownedIDEOrigin(doc, base)
 	doc[ideCloudCodeURLKey] = base
 	// One LS (main-process spawn) drops languageServerEnv; force extension-host
 	// spawn so GEMINI_API_KEY / GOOGLE_GEMINI_BASE_URL actually reach the LS.
@@ -284,7 +281,7 @@ func applyIDESettings(cfg config.Config) (bool, error) {
 	if cur, _ := env["GEMINI_API_KEY"].(string); cur == "" || cur == ideLocalAPIKey {
 		env["GEMINI_API_KEY"] = ideLocalAPIKey
 	}
-	if cur, _ := env["GOOGLE_GEMINI_BASE_URL"].(string); cur == "" || strings.HasPrefix(cur, "http://127.0.0.1:") || strings.HasPrefix(cur, "http://localhost:") {
+	if cur, _ := env["GOOGLE_GEMINI_BASE_URL"].(string); cur == "" || strings.TrimSuffix(cur, "/") == previous {
 		env["GOOGLE_GEMINI_BASE_URL"] = base
 	}
 	doc[ideLSEnvKey] = env
@@ -293,6 +290,18 @@ func applyIDESettings(cfg config.Config) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// A different loopback port alone is not evidence of a previous installation.
+func ownedIDEOrigin(doc map[string]any, current string) string {
+	env, _ := doc[ideLSEnvKey].(map[string]any)
+	cloud, _ := doc[ideCloudCodeURLKey].(string)
+	base, _ := env["GOOGLE_GEMINI_BASE_URL"].(string)
+	cloud = strings.TrimSuffix(cloud, "/")
+	if env["GEMINI_API_KEY"] == ideLocalAPIKey && localGatewayOrigin(cloud) && cloud == strings.TrimSuffix(base, "/") {
+		return cloud
+	}
+	return current
 }
 
 // removeIDESettings removes only the values agy-dc-ai owns. A cloudCodeUrl that
@@ -311,11 +320,13 @@ func removeIDESettings(cfg config.Config) error {
 	}
 	doc, err := parseIDESettings(raw)
 	if err != nil {
-		// Do not touch a file we cannot safely round-trip.
-		return nil
+		return err
 	}
 
-	if url, _ := doc[ideCloudCodeURLKey].(string); strings.HasPrefix(url, "http://127.0.0.1:") || strings.HasPrefix(url, "http://localhost:") {
+	owned := ownedIDEOrigin(doc, EndpointBase(cfg))
+	changed := false
+	if url, _ := doc[ideCloudCodeURLKey].(string); strings.TrimSuffix(url, "/") == owned {
+		changed = true
 		delete(doc, ideCloudCodeURLKey)
 		// Only revert disableOneLS when we are the reason it was set (i.e. the
 		// gateway cloudCodeUrl is being removed in the same pass).
@@ -324,17 +335,22 @@ func removeIDESettings(cfg config.Config) error {
 		}
 	}
 	if env, ok := doc[ideLSEnvKey].(map[string]any); ok {
+		before := len(env)
 		if k, _ := env["GEMINI_API_KEY"].(string); k == ideLocalAPIKey {
 			delete(env, "GEMINI_API_KEY")
 		}
-		if u, _ := env["GOOGLE_GEMINI_BASE_URL"].(string); strings.HasPrefix(u, "http://127.0.0.1:") || strings.HasPrefix(u, "http://localhost:") {
+		if u, _ := env["GOOGLE_GEMINI_BASE_URL"].(string); strings.TrimSuffix(u, "/") == owned {
 			delete(env, "GOOGLE_GEMINI_BASE_URL")
 		}
-		if len(env) == 0 {
-			delete(doc, ideLSEnvKey)
-		} else {
-			doc[ideLSEnvKey] = env
+		if len(env) != before {
+			changed = true
+			if len(env) == 0 {
+				delete(doc, ideLSEnvKey)
+			}
 		}
+	}
+	if !changed {
+		return nil
 	}
 	return writeJSONAtomic(path, doc)
 }

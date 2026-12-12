@@ -76,12 +76,19 @@
 
 ---
 
-## Clean Uninstall
+## Repair and Clean Uninstall
+
+Quit Antigravity before running one of these commands. Restart it afterwards.
 
 ```bash
-# Remove background service, desktop hooks, and DC AI entries in settings.json:
+# Restore the plugin, service and integration, preserving saved credentials:
+agy-dc-ai repair
+
+# Remove background service, plugin, desktop hooks, and DC AI entries in settings.json:
 agy-dc-ai uninstall
 
-# Also purge vault config, telemetry metrics, and the installed plugin:
-agy-dc-ai uninstall --purge
+# Permanently delete saved credentials, metrics, managed backups and standard Unix CLI too:
+agy-dc-ai uninstall --purge --yes
 ```
+
+On Windows, close any manually launched or legacy gateway first. Remove the CLI executable manually after purge exits.

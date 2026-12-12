@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,7 +118,7 @@ func (s *Server) ListenAddr() string {
 	if port == 0 {
 		port = config.DefaultListenPort
 	}
-	return fmt.Sprintf("%s:%d", host, port)
+	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 func (s *Server) registerRoutes() {
@@ -125,6 +126,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":        true,
+			"service":   "agy-dc-ai",
 			"uptimeSec": int64(time.Since(s.startedAt).Seconds()),
 		})
 	})

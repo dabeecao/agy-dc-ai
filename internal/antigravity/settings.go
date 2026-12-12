@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,7 +61,7 @@ func EndpointBase(cfg config.Config) string {
 	if port == 0 {
 		port = config.DefaultListenPort
 	}
-	return fmt.Sprintf("http://%s:%d", host, port)
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 func CLIModelKey(model config.ModelConfig) string {
@@ -230,12 +232,11 @@ func applyCLISettingsWithChange(cfg config.Config) (bool, error) {
 		if raw, rerr := readFileWithRetry(path); rerr == nil {
 			origRaw = raw
 			fileExisted = true
-			if uerr := json.Unmarshal(raw, &doc); uerr != nil {
-				return changed, fmt.Errorf("parse existing %s: %w", path, uerr)
+			parsed, err := decodeSettings(raw)
+			if err != nil {
+				return changed, fmt.Errorf("parse existing %s: %w", path, err)
 			}
-			if doc == nil {
-				return changed, fmt.Errorf("parse existing %s: expected a JSON object", path)
-			}
+			doc = parsed
 			if attempt == 0 {
 				bakPath := path + ".agy-dc-ai.bak"
 				if _, berr := os.Stat(bakPath); errors.Is(berr, os.ErrNotExist) {
@@ -313,7 +314,10 @@ func RemoveSync(cfg config.Config) (SyncStatus, error) {
 
 	hookPaths := desktopHookRemoveCandidatePaths()
 	hookBefore := snapshotPaths(hookPaths)
-	_, _ = RemoveDesktopHook()
+	var failures []error
+	if _, err := RemoveDesktopHook(); err != nil {
+		failures = append(failures, fmt.Errorf("remove desktop env hook: %w", err))
+	}
 	desktopChanged := pathsChanged(hookBefore, hookPaths)
 
 	idePath := ResolveIDESettingsPath(cfg)
@@ -321,40 +325,54 @@ func RemoveSync(cfg config.Config) (SyncStatus, error) {
 	if idePath != "" {
 		ideBefore = snapshotFile(idePath)
 	}
-	_ = removeIDESettings(cfg)
+	if err := removeIDESettings(cfg); err != nil {
+		failures = append(failures, fmt.Errorf("remove IDE settings %s: %w", idePath, err))
+	}
 	ideChanged := idePath != "" && fileSnapshotChanged(ideBefore, snapshotFile(idePath))
 
 	path := ResolveSettingsPath(cfg)
-	raw, err := readFileWithRetry(path)
+	cliChanged, err := removeCLISettings(path, gatewayModelURLPrefix(cfg))
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			st := GetSyncStatus(cfg)
-			st.SettingsChanged = desktopChanged || ideChanged
-			return st, nil
-		}
-		return SyncStatus{}, err
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return SyncStatus{}, err
-	}
-	updated, err := updateCLIModels(doc, gatewayModelURLPrefix(cfg), nil)
-	if err != nil {
-		return SyncStatus{}, fmt.Errorf("update %s: %w", path, err)
-	}
-	if !updated {
-		st := GetSyncStatus(cfg)
-		st.SettingsChanged = desktopChanged || ideChanged
-		return st, nil
-	}
-
-	cliChanged, err := writeJSONAtomicIfChanged(path, doc)
-	if err != nil {
-		return SyncStatus{}, err
+		failures = append(failures, fmt.Errorf("remove CLI settings %s: %w", path, err))
 	}
 	st := GetSyncStatus(cfg)
 	st.SettingsChanged = desktopChanged || cliChanged || ideChanged
-	return st, nil
+	return st, errors.Join(failures...)
+}
+
+func removeCLISettings(path, prefix string) (bool, error) {
+	if path == "" {
+		return false, errors.New("could not determine Antigravity settings.json path")
+	}
+	raw, err := readFileWithRetry(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	doc, err := decodeSettings(raw)
+	if err != nil {
+		return false, err
+	}
+	updated, err := updateCLIModels(doc, prefix, nil)
+	if err != nil || !updated {
+		return false, err
+	}
+	return writeJSONAtomicIfChanged(path, doc)
+}
+
+func decodeSettings(raw []byte) (map[string]any, error) {
+	var doc map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // Preserve unrelated integers larger than 2^53.
+	if err := dec.Decode(&doc); err != nil {
+		return nil, err
+	}
+	if doc == nil || len(bytes.TrimSpace(raw[dec.InputOffset():])) != 0 {
+		return nil, errors.New("expected a single JSON object")
+	}
+	return doc, nil
 }
 
 type fileSnapshot struct {
@@ -379,7 +397,7 @@ func snapshotFile(path string) fileSnapshot {
 
 func fileSnapshotChanged(before, after fileSnapshot) bool {
 	if !before.known || !after.known {
-		return true
+		return false
 	}
 	if before.exists != after.exists {
 		return true
@@ -438,6 +456,24 @@ func desktopHookApplyPaths() []string {
 	return paths
 }
 
+// SyncBackupPaths lists only files created by the CLI, IDE and shell writers.
+func SyncBackupPaths(cfg config.Config) []string {
+	paths := []string{ResolveSettingsPath(cfg), ResolveIDESettingsPath(cfg)}
+	env, _ := envScriptPath()
+	for _, path := range desktopHookRemoveCandidatePaths() {
+		if path != env && !strings.HasSuffix(path, ".fish") {
+			paths = append(paths, path)
+		}
+	}
+	var backups []string
+	for _, path := range paths {
+		if path != "" {
+			backups = append(backups, path+".agy-dc-ai.bak")
+		}
+	}
+	return backups
+}
+
 func desktopHookRemoveCandidatePaths() []string {
 	var paths []string
 	seen := map[string]bool{}
@@ -475,6 +511,34 @@ func syncedCLIModel(doc map[string]any, key string, want CustomModelEntry) bool 
 	return entry["modelName"] == want.ModelName && entry["label"] == want.Label
 }
 
+// Accept only bare gateway origins, never credentials, paths or query strings.
+func localGatewayOrigin(base string) bool {
+	authority, ok := strings.CutPrefix(base, "http://")
+	sep := strings.LastIndexByte(authority, ':')
+	if !ok || sep <= 0 {
+		return false
+	}
+	host, port := authority[:sep], authority[sep+1:]
+	// EndpointBase historically wrote IPv6 literals without brackets.
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if host != strings.TrimSpace(host) || config.ValidateListenHost(host) != nil {
+		return false
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n > 0 && strconv.FormatUint(n, 10) == port
+}
+
+func gatewayModelName(name, prefix string) bool {
+	if strings.HasPrefix(name, prefix) && len(name) > len(prefix) {
+		return true
+	}
+	url, ok := strings.CutPrefix(name, "gemini-api://")
+	base, model, found := strings.Cut(url, "/models/")
+	return ok && found && localGatewayOrigin(base) && model != "" && !strings.ContainsAny(model, "?#")
+}
+
 func updateCLIModels(doc map[string]any, basePrefix string, desired map[string]CustomModelEntry) (bool, error) {
 	cmc, _ := doc["customModelsConfig"].(map[string]any)
 	if cmc == nil {
@@ -491,13 +555,33 @@ func updateCLIModels(doc map[string]any, basePrefix string, desired map[string]C
 		for key, item := range models {
 			entry, _ := item.(map[string]any)
 			name, _ := entry["modelName"].(string)
-			if strings.HasPrefix(key, config.DefaultModelPrefix) && strings.HasPrefix(name, basePrefix) {
+			if strings.HasPrefix(key, config.DefaultModelPrefix) && gatewayModelName(name, basePrefix) {
 				updated = true
 				continue
 			}
 			kept[key] = item
 		}
 	case []any:
+		// Legacy arrays have no owned key. Only the exact endpoint is evidence;
+		// removal must not migrate or validate unrelated entries.
+		if desired == nil {
+			var remaining []any
+			for _, item := range models {
+				entry, _ := item.(map[string]any)
+				name, _ := entry["modelName"].(string)
+				if !strings.HasPrefix(name, basePrefix) {
+					remaining = append(remaining, item)
+				}
+			}
+			if len(remaining) == len(models) {
+				return false, nil
+			}
+			if len(remaining) > 0 {
+				cmc["customModels"] = remaining
+				return true, nil
+			}
+			models = nil
+		}
 		// Migrate the array written by older gateway versions without losing user models.
 		updated = true
 		for i, item := range models {

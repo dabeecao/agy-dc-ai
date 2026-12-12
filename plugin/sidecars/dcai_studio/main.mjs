@@ -583,6 +583,23 @@ const HTML = `<!DOCTYPE html>
   .mut { color: var(--by-fg-muted); font-size: var(--text-xs); }
   .mono { font-family: var(--by-mono); font-size: var(--text-2xs); }
   .divider { height: 1px; background: var(--by-line); margin: 12px 0; }
+  .maintenance :is(h2, h3, p), #uninstall-dialog h1 { margin: 0 0 8px; }
+  .command-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .command-row code { font-size: var(--text-xs); overflow-wrap: anywhere; user-select: all; }
+  #uninstall-dialog:modal {
+    width: min(400px, 90vw);
+    padding: 16px;
+    background: var(--by-card);
+    color: var(--by-fg);
+    border: 1px solid var(--by-card-border);
+    border-radius: var(--r-lg);
+    overscroll-behavior: contain;
+  }
+  #uninstall-dialog::backdrop {
+    background: rgb(0 0 0 / 40%);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
 
   /* Quiet badges (monochrome by default; semantic hues only for exceptions/status) */
   .badge {
@@ -1591,6 +1608,38 @@ const HTML = `<!DOCTYPE html>
           <span class="mut">Install via <code>agy-dc-ai update</code></span>
         </div>
       </div>
+
+      <section class="card maintenance">
+        <h2 class="ch-title">Maintenance</h2>
+        <p class="mut">Copy a command, quit Antigravity, then run it in an external terminal.</p>
+        <h3 class="toggle-label">Repair</h3>
+        <p class="mut">Repair restores the plugin and service without changing your API keys or model choices.</p>
+        <div class="command-row">
+          <code id="repair-command" tabindex="-1">agy-dc-ai repair</code>
+          <button type="button" class="btn btn-sm" id="copy-repair">Copy repair command</button>
+        </div>
+        <div class="mut" role="status" id="repair-status"></div>
+        <div class="divider"></div>
+        <h3 class="toggle-label">Uninstall</h3>
+        <p class="mut"><code>agy-dc-ai uninstall</code> removes the service, integrations and plugin but keeps your vault, CLI binary, logs and backups.</p>
+        <button type="button" class="btn btn-danger btn-sm" id="review-uninstall" aria-haspopup="dialog">Review purge command</button>
+        <dialog id="uninstall-dialog" aria-labelledby="uninstall-title" aria-describedby="uninstall-warning">
+          <h1 class="ch-title" id="uninstall-title">Uninstall and purge local data</h1>
+          <p id="uninstall-warning"><strong>Warning:</strong> Purge uninstalls the service and plugin and permanently deletes your local vault (settings, API keys and metrics), managed backups and macOS gateway logs. On Unix, it also removes the CLI binary from its standard location. Save anything you need elsewhere first. The command runs without another prompt.</p>
+          <div id="uninstall-details" hidden>
+            <div class="command-row">
+              <code id="uninstall-command" tabindex="-1"></code>
+              <button type="button" class="btn btn-sm" id="copy-uninstall">Copy purge command</button>
+            </div>
+            <div class="mut" role="status" id="uninstall-status"></div>
+            <div class="divider"></div>
+          </div>
+          <form method="dialog" class="command-row">
+            <button class="btn btn-sm" id="dismiss-uninstall" autofocus>Cancel</button>
+            <button type="button" class="btn btn-danger btn-sm" id="reveal-uninstall">I understand. Show command</button>
+          </form>
+        </dialog>
+      </section>
     </section>
   </main>
 </div>
@@ -2274,7 +2323,50 @@ function setTab(tab) {
   renderAlerts();
 }
 
+function initMaintenance() {
+  const dialog = $('#uninstall-dialog');
+  const reveal = $('#reveal-uninstall');
+  const command = $('#uninstall-command');
+  function reset() {
+    command.textContent = '';
+    $('#uninstall-status').textContent = '';
+    $('#uninstall-details').hidden = true;
+    $('#dismiss-uninstall').textContent = 'Cancel';
+    reveal.classList.remove('hidden');
+  }
+  $('#review-uninstall').addEventListener('click', () => {
+    reset();
+    dialog.showModal();
+  });
+  dialog.addEventListener('close', reset);
+  reveal.addEventListener('click', () => {
+    if (!dialog.open) return;
+    command.textContent = 'agy-dc-ai uninstall --purge --yes';
+    $('#uninstall-details').hidden = false;
+    $('#dismiss-uninstall').textContent = 'Close';
+    reveal.classList.add('hidden');
+    command.focus();
+  });
+  for (const action of ['repair', 'uninstall']) {
+    const code = $('#' + action + '-command');
+    const status = $('#' + action + '-status');
+    $('#copy-' + action).addEventListener('click', async () => {
+      if (!code.textContent) return;
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        status.textContent = 'Command copied.';
+      } catch {
+        if (!code.textContent) return;
+        code.focus();
+        window.getSelection()?.selectAllChildren(code);
+        status.textContent = 'Clipboard unavailable. Copy the selected command manually.';
+      }
+    });
+  }
+}
+
 function init() {
+  initMaintenance();
   syncTheme();
   if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', syncTheme);
   new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });

@@ -21,6 +21,9 @@ func isolateSyncEnv(t *testing.T) (dir string, cfg config.Config) {
 	dir = t.TempDir()
 	t.Setenv("AGY_DC_AI_CONFIG_DIR", filepath.Join(dir, "agy-dc-ai-config"))
 	t.Setenv("HOME", filepath.Join(dir, "home"))
+	t.Setenv("USERPROFILE", filepath.Join(dir, "home"))
+	t.Setenv("APPDATA", filepath.Join(dir, "appdata"))
+	t.Setenv("ZDOTDIR", "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
 	t.Setenv("SHELL", "/bin/sh")
 

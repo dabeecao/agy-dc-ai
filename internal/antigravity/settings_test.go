@@ -3,12 +3,123 @@ package antigravity
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"agy-dc-ai/internal/config"
 )
+
+func writeSyncFixture(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRemoveSyncAggregatesFailures(t *testing.T) {
+	_, cfg := isolateSyncEnv(t)
+	hook, err := envScriptPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(hook, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeSyncFixture(t, cfg.Antigravity.IDESettingsPath, `{broken`)
+	writeSyncFixture(t, cfg.Antigravity.SettingsPath, `{"customModelsConfig":{"customModels":{"dcai/x":{"modelName":"`+gatewayModelURLPrefix(cfg)+`p/x"}}}}`)
+	if runtime.GOOS != "windows" {
+		home := os.Getenv("HOME")
+		if err := os.MkdirAll(filepath.Join(home, ".profile"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeSyncFixture(t, filepath.Join(home, ".zshrc"), "keep\n\n"+hookMarkerBegin+"\nold\n"+hookMarkerEnd+"\nend\n")
+	}
+	st, err := RemoveSync(cfg)
+	if err == nil || !strings.Contains(err.Error(), hook) || !strings.Contains(err.Error(), cfg.Antigravity.IDESettingsPath) || !st.SettingsChanged {
+		t.Fatalf("partial cleanup: %+v, %v", st, err)
+	}
+	if runtime.GOOS != "windows" {
+		raw, readErr := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".zshrc"))
+		if readErr != nil || string(raw) != "keep\n\nend\n" || !strings.Contains(err.Error(), ".profile") {
+			t.Fatalf("RC cleanup: %q, %v, %v", raw, readErr, err)
+		}
+	}
+	if raw, err := os.ReadFile(cfg.Antigravity.SettingsPath); err != nil || strings.TrimSpace(string(raw)) != "{}" {
+		t.Fatalf("CLI cleanup skipped: %s, %v", raw, err)
+	}
+	writeSyncFixture(t, cfg.Antigravity.SettingsPath, `null`)
+	st, err = RemoveSync(cfg)
+	if err == nil || st.SettingsChanged {
+		t.Fatalf("failed-only cleanup: %+v, %v", st, err)
+	}
+	for _, path := range []string{hook, cfg.Antigravity.IDESettingsPath, cfg.Antigravity.SettingsPath} {
+		if !strings.Contains(err.Error(), path) {
+			t.Errorf("missing %s: %v", path, err)
+		}
+	}
+}
+
+func TestRemoveSyncLegacyAndForeignHooks(t *testing.T) {
+	_, cfg := isolateSyncEnv(t)
+	hook, err := envScriptPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSyncFixture(t, hook, "user script\n")
+	legacy := `{"customModelsConfig":{"customModels":[{"modelName":"gemini-api://http://localhost:43210/models/mine"}]}}`
+	writeSyncFixture(t, cfg.Antigravity.SettingsPath, legacy)
+	if st, err := RemoveSync(cfg); err != nil || st.SettingsChanged {
+		t.Fatalf("foreign files: %+v %v", st, err)
+	}
+	for path, want := range map[string]string{hook: "user script\n", cfg.Antigravity.SettingsPath: legacy} {
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != want {
+			t.Fatalf("%s: %q %v", path, raw, err)
+		}
+	}
+	if !localGatewayOrigin("http://[::1]:41000") || !localGatewayOrigin("http://::1:41000") {
+		t.Fatal("expected IPv6 loopback origins")
+	}
+}
+
+func TestRemoveSyncPreviousPort(t *testing.T) {
+	_, cfg := isolateSyncEnv(t)
+	cfg.Server.Port = 41001
+	old := gatewayModelURLPrefix(cfg)
+	base := EndpointBase(cfg)
+	writeSyncFixture(t, cfg.Antigravity.SettingsPath, `{"id":9007199254740993,"customModelsConfig":{"customModels":{
+		"dcai/old":{"modelName":"`+old+`p/x"},"mine":{"modelName":"`+old+`p/x"},
+		"dcai/external":{"modelName":"gemini-api://http://127.0.0.1:41@other/models/p/x"}}}}`)
+	writeSyncFixture(t, cfg.Antigravity.IDESettingsPath, `{"jetski.cloudCodeUrl":"`+base+`","codeiumDev.disableOneLS":true,
+		"codeiumDev.languageServerEnv":{"GEMINI_API_KEY":"agy-dc-ai-local","GOOGLE_GEMINI_BASE_URL":"`+base+`","KEEP":"value"}}`)
+	cfg.Server.Port++
+	if st, err := RemoveSync(cfg); err != nil || !st.SettingsChanged {
+		t.Fatalf("remove: %+v %v", st, err)
+	}
+	cli, err := os.ReadFile(cfg.Antigravity.SettingsPath)
+	if err != nil || strings.Contains(string(cli), "dcai/old") || !strings.Contains(string(cli), "mine") || !strings.Contains(string(cli), "dcai/external") || !strings.Contains(string(cli), "9007199254740993") {
+		t.Fatalf("unexpected CLI: %s %v", cli, err)
+	}
+	ide, err := os.ReadFile(cfg.Antigravity.IDESettingsPath)
+	if err != nil || strings.Contains(string(ide), base) || strings.Contains(string(ide), ideDisableOneLSKey) || !strings.Contains(string(ide), "KEEP") {
+		t.Fatalf("unexpected IDE: %s %v", ide, err)
+	}
+	foreign := `{// user proxy
+		"jetski.cloudCodeUrl":"` + base + `","codeiumDev.disableOneLS":true,
+		"codeiumDev.languageServerEnv":{"GEMINI_API_KEY":"real","GOOGLE_GEMINI_BASE_URL":"` + base + `"}}`
+	writeSyncFixture(t, cfg.Antigravity.IDESettingsPath, foreign)
+	if st, err := RemoveSync(cfg); err != nil || st.SettingsChanged {
+		t.Fatalf("unexpected rewrite: %+v %v", st, err)
+	}
+	if raw, err := os.ReadFile(cfg.Antigravity.IDESettingsPath); err != nil || string(raw) != foreign {
+		t.Fatalf("foreign settings changed: %s %v", raw, err)
+	}
+}
 
 func TestApplyAndRemoveSyncPreservesUserSettings(t *testing.T) {
 	_, cfg := isolateSyncEnv(t)
@@ -276,5 +387,14 @@ func TestApplyAndRemoveSyncSettingsChanged(t *testing.T) {
 	}
 	if stRemAgain.SettingsChanged {
 		t.Fatalf("expected second RemoveSync settingsChanged=false, got %+v", stRemAgain)
+	}
+}
+
+func TestEndpointBaseIPv6(t *testing.T) {
+	var cfg config.Config
+	cfg.Server.Host = "::1"
+	cfg.Server.Port = 41000
+	if got := EndpointBase(cfg); got != "http://[::1]:41000" {
+		t.Fatalf("invalid IPv6 gateway URL: %s", got)
 	}
 }

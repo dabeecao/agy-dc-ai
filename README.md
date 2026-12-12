@@ -123,10 +123,18 @@ With `agy` 1.5.25, `agy-dc-ai sync-antigravity` writes the CLI custom models as 
 | `agy-dc-ai sync-antigravity [--remove] [--unlock-orchestrator]` | Apply/remove Antigravity integration |
 | `agy-dc-ai agy [--model alias] [args…]` | Launch an isolated `agy` CLI session through the gateway |
 | `agy-dc-ai status` / `doctor [--json]` | Live status and diagnostics (keys masked) |
-| `agy-dc-ai install [--sync]` / `uninstall [--purge]` | Background service and integrations |
+| `agy-dc-ai install [--sync]` / `repair` / `uninstall` | Background service and integrations |
 | `agy-dc-ai install-plugin` | Install/update the DC AI Studio plugin |
 | `agy-dc-ai update [--check] [--version vX.Y.Z] [--force] [--json]` | Check or install the latest release binary (with SHA-256 verification) |
 | `agy-dc-ai mcp` | Read-only stdio MCP server |
+
+## Repair and uninstall
+
+Quit Antigravity before maintenance and reopen it afterwards. Studio → Settings → Maintenance provides commands to copy into a terminal, even when the gateway is offline.
+
+- `agy-dc-ai repair` restores the bundled plugin, syncs Desktop, CLI and IDE settings, reinstalls the service and checks gateway health. It does not reset your API key or model choices.
+- `agy-dc-ai uninstall` removes the service, integrations and plugin but retains the binary, vault, logs and backups for recovery. `--keep-settings` skips settings and hook cleanup.
+- `agy-dc-ai uninstall --purge --yes` also permanently removes the standard vault (including API keys and metrics), managed backups, macOS gateway log and the running CLI at its standard installation path. Custom locations and running Windows binaries may need manual cleanup. Do not combine with `--keep-settings`.
 
 ## Unlock Orchestrator/Executor on free tiers
 
