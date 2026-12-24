@@ -11,6 +11,46 @@ import (
 	"agy-dc-ai/internal/config"
 )
 
+func TestPatchPluginCommand(t *testing.T) {
+	for _, key := range []string{"telemetry", "agy-dc-ai-telemetry"} {
+		t.Run(key, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "mcp_config.json")
+			if key == "telemetry" {
+				if err := extractEmbeddedPlugin(dir); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				old := `{"mcpServers":{"agy-dc-ai-telemetry":{"command":"agy-dc-ai","args":["mcp"]}}}`
+				if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bin := filepath.Join(dir, "local bin", "agy-dc-ai")
+			if err := patchPluginCommand(dir, bin); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				MCPServers map[string]struct {
+					Command string
+					Args    []string
+				}
+			}
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatal(err)
+			}
+			srv := doc.MCPServers[key]
+			if len(doc.MCPServers) != 1 || srv.Command != bin || !slices.Equal(srv.Args, []string{"mcp"}) {
+				t.Fatalf("unexpected MCP configuration: %s", raw)
+			}
+		})
+	}
+}
+
 func TestAgySessionSettings(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Providers[0].Enabled = true

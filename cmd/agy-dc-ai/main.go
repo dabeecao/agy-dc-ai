@@ -23,7 +23,7 @@ import (
 	"agy-dc-ai/internal/telemetry"
 )
 
-var version = "0.2.4"
+var version = "0.2.5"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -656,7 +656,11 @@ func patchPluginCommand(dstDir, binPath string) error {
 		return err
 	}
 	servers, _ := doc["mcpServers"].(map[string]any)
-	srv, _ := servers["agy-dc-ai-telemetry"].(map[string]any)
+	srv, _ := servers["telemetry"].(map[string]any)
+	if srv == nil {
+		// install-plugin --source also accepts bundles from v0.2.4 and earlier.
+		srv, _ = servers["agy-dc-ai-telemetry"].(map[string]any)
+	}
 	if srv == nil {
 		return fmt.Errorf("missing telemetry server in %s", mcpPath)
 	}

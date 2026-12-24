@@ -16,14 +16,14 @@ Use **[DC AI Gateway](https://dc-ai.dabeecao.org)** models (`https://dc-ai.dabee
   | `anthropic-messages` | `/v1/messages` | `x-api-key` + `anthropic-version` | `thinking` budget or `output_config.effort` |
   | `google-generative-ai` | `/v1beta/models/<id>:streamGenerateContent` | `x-goog-api-key` | `thinkingConfig.thinkingLevel` |
 
-  All four protocols preserve each model's full vendor reasoning ladder (including `xhigh` on `gemini-4-neon` and `gemini-4-hydrogen` via `thinkingConfig.thinkingLevel`).
+  All four protocols preserve each model's full vendor reasoning ladder (including `xhigh` on Gemini Helium, Neon and Hydrogen via `thinkingConfig.thinkingLevel`).
 - **Per-family reasoning ladders.** Each model gets the vendor-documented thinking ladder and wire shape:
 
   | Family | Levels | Wire shape on DC AI |
   | --- | --- | --- |
   | DeepSeek | `none` / `low` / `high` / `max` | `thinking: {type: "enabled"/"disabled"}` + `reasoning_effort` |
   | OpenAI (GPT, o-series) | `low` / `medium` / `high` / `xhigh` / `max` | `reasoning.effort` / `reasoning_effort` |
-  | Google Gemini | per model (`minimal` on Flash/Flash-Lite, `xhigh` on Neon/Hydrogen, `low`/`high` on `gemini-3-pro-preview`) | `thinkingConfig.thinkingLevel` or OpenAI/Anthropic effort |
+  | Google Gemini | per model (`minimal` on Flash/Flash-Lite, `xhigh` on Helium/Neon/Hydrogen, `low`/`high` on `gemini-3-pro-preview`) | `thinkingConfig.thinkingLevel` or OpenAI/Anthropic effort |
   | Anthropic Claude | `low` / `medium` / `high` / `xhigh` / `max` (`xhigh` on 4.7 / 5 / 5.5+; 4.6 stops at `max`) | 4.6+: `thinking: {type: "adaptive"}` + `output_config.effort`; 4.0–4.5: manual `budget_tokens` |
   | xAI Grok | `low` / `medium` / `high` / `xhigh` (`xhigh` on 4.6+; 4.5 stops at `high`) | `reasoning_effort` / `reasoning.effort` |
   | Zhipu GLM | `low` / `high` / `max` | `thinking` + `reasoning_effort` |
@@ -108,7 +108,19 @@ agy-dc-ai agy --model claude-sonnet-4-6 --effort max
 
 To pick a DC AI model interactively, start `agy-dc-ai agy` and enter `/model`. Starting plain `agy` in its default Google sign-in mode may not show those models even after sync. The wrapper also accepts the namespaced ID (`dcai/claude-sonnet-4-6`) and routes only that session through the local gateway.
 
-With `agy` 1.5.25, `agy-dc-ai sync-antigravity` writes the CLI custom models as an object keyed by ID and migrates the legacy array without changing your global sign-in provider. If `agy` already quarantined the old file, re-run sync with the updated binary to repopulate the gateway models. Antigravity Desktop uses a separate integration and can be started normally.
+### Antigravity compatibility
+
+Tested on macOS Apple Silicon with Antigravity CLI 1.6.4. The CLI streamed responses through all four protocols against a local mock provider, and discovered the three MCP tools. For App 2.43.1, verification covered the launch hook and simulated model catalog. The live desktop picker and standalone IDE still need manual verification.
+
+`agy-dc-ai sync-antigravity` writes the CLI custom models as an object keyed by ID and migrates the legacy array without changing your global sign-in provider. If `agy` already quarantined the old file, re-run sync with the updated binary to repopulate the gateway models. Antigravity Desktop uses a separate integration and can be started normally.
+
+When DC AI lists [Gemini Helium](https://antigravity.google/docs/models/) as `gemini-helium` or `gemini-4-helium`, both IDs support `low`, `medium`, `high` (default) and `xhigh` unless the gateway specifies different capabilities. Use the ID shown by `agy-dc-ai models list`. On [CLI 1.6+](https://antigravity.google/docs/cli/reference/), `--no-server` keeps a session independent of any running shared CLI server.
+
+```bash
+agy-dc-ai agy --no-server --model gemini-helium --effort xhigh
+```
+
+After upgrading from v0.2.4 or earlier, run `agy-dc-ai models refresh` once to update cached capabilities while preserving enabled models and aliases. Restart Antigravity to reload the plugin. The plugin now registers its MCP server as `telemetry`. Update any rules that reference the previous server key `agy-dc-ai-telemetry`. The three tool names are unchanged.
 
 ## CLI
 

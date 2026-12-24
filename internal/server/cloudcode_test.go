@@ -523,36 +523,36 @@ func TestCatalogExposesEveryThinkingLevel(t *testing.T) {
 	}
 }
 
-func TestGoogleProtocolPreservesXhighInCatalog(t *testing.T) {
-	run := func(api string) []string {
-		doc := map[string]any{"models": map[string]any{}, "groupedModels": map[string]any{"existing": map[string]any{}}}
-		cfg := config.DefaultConfig()
-		cfg.Providers = []config.ProviderConfig{{
-			ID:      "dc-ai",
-			Enabled: true,
-			API:     api,
-			Models: []config.ModelConfig{{
-				ID:        "gemini-4-neon",
-				Alias:     "gemini-4-neon",
-				Name:      "Gemini 4 Neon",
-				Enabled:   true,
-				Reasoning: true,
-				Thinking:  config.ThinkingConfig{Mode: "enabled", Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultLevel: "high"},
-			}},
-		}}
-		InjectDCAIModelsIntoCatalog(doc, cfg)
-		g := doc["groupedModels"].(map[string]any)["dcai/gemini-4-neon"].(map[string]any)
-		var got []string
-		for _, l := range g["supportedThinkingLevels"].([]map[string]any) {
-			got = append(got, l["thinkingSuffix"].(string))
-		}
-		return got
-	}
-
-	if got := strings.Join(run(config.APIResponses), ","); got != "low,medium,high,xhigh" {
-		t.Fatalf("responses should keep xhigh, got %s", got)
-	}
-	if got := strings.Join(run(config.APIGoogle), ","); got != "low,medium,high,xhigh" {
-		t.Fatalf("google protocol should preserve xhigh, got %s", got)
+func TestCatalogPreservesXhighAcrossProtocols(t *testing.T) {
+	for _, api := range config.SupportedAPIs {
+		t.Run(api, func(t *testing.T) {
+			models := map[string]any{}
+			groups := map[string]any{"existing": map[string]any{}}
+			doc := map[string]any{"models": models, "groupedModels": groups}
+			cfg := config.DefaultConfig()
+			p := &cfg.Providers[0]
+			p.Enabled, p.API = true, api
+			p.Models = []config.ModelConfig{dcaiModel("gemini-4-neon"), dcaiModel("gemini-helium"), dcaiModel("gemini-4-helium")}
+			InjectDCAIModelsIntoCatalog(doc, cfg)
+			for _, m := range p.Models {
+				key := "dcai/" + m.ID
+				group, ok := groups[key].(map[string]any)
+				if !ok || group["defaultThinkingSuffix"] != "high" {
+					t.Fatalf("%s: missing group or wrong default: %v", key, group)
+				}
+				var got []string
+				for _, level := range group["supportedThinkingLevels"].([]map[string]any) {
+					suffix := level["thinkingSuffix"].(string)
+					got = append(got, suffix)
+					entry, ok := models[key+"-"+suffix].(map[string]any)
+					if !ok || entry["modelUrl"] != "gemini-api://"+m.ID+"@"+suffix {
+						t.Fatalf("%s: invalid %s variant: %v", key, suffix, entry)
+					}
+				}
+				if strings.Join(got, ",") != "low,medium,high,xhigh" {
+					t.Fatalf("%s: unexpected levels %v", key, got)
+				}
+			}
+		})
 	}
 }

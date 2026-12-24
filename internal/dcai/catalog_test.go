@@ -56,6 +56,9 @@ func TestToModelConfigInfersCapabilities(t *testing.T) {
 		{"mistral-small-latest", true, config.ReasoningFormatEffort, []string{"high"}, "high", true, true},
 		{"gemini-3.6-flash", true, config.ReasoningFormatThinking, []string{"minimal", "low", "medium", "high"}, "medium", false, true},
 		{"gemini-4-neon", true, config.ReasoningFormatThinking, []string{"low", "medium", "high", "xhigh"}, "high", false, true},
+		{"gemini-helium", true, config.ReasoningFormatThinking, []string{"low", "medium", "high", "xhigh"}, "high", false, true},
+		{"gemini-4-helium", true, config.ReasoningFormatThinking, []string{"low", "medium", "high", "xhigh"}, "high", false, true},
+		{"google/gemini-helium-preview", true, config.ReasoningFormatThinking, []string{"low", "medium", "high", "xhigh"}, "high", false, true},
 		{"gpt-5.6-luna", true, config.ReasoningFormatThinking, []string{"low", "medium", "high", "xhigh", "max"}, "medium", false, true},
 		{"glm-5.3-flash", true, config.ReasoningFormatThinking, []string{"low", "high", "max"}, "low", false, true},
 		{"grok-4.5", true, config.ReasoningFormatThinking, []string{"low", "medium", "high"}, "medium", false, true},
@@ -77,6 +80,24 @@ func TestToModelConfigInfersCapabilities(t *testing.T) {
 			m.Thinking.DefaultLevel != tc.def || m.Thinking.CanDisable != tc.canDisable {
 			t.Fatalf("%s: thinking=%+v (want format=%s efforts=%v def=%s canDisable=%v)", tc.id, m.Thinking, tc.format, tc.efforts, tc.def, tc.canDisable)
 		}
+	}
+}
+
+func TestHeliumGatewayOverrides(t *testing.T) {
+	it := ModelItem{ID: "gemini-helium", DefaultReasoningEffort: "LOW"}
+	m := ToModelConfig(it)
+	if m.Thinking.DefaultLevel != "low" || !contains(m.Thinking.Efforts, "xhigh") {
+		t.Fatalf("default-only metadata: %+v", m.Thinking)
+	}
+	it.ReasoningEfforts = []string{"medium", "low"}
+	it.DefaultReasoningEffort = "xhigh"
+	m = ToModelConfig(it)
+	if !reflect.DeepEqual(m.Thinking.Efforts, []string{"low", "medium"}) || m.Thinking.DefaultLevel != "medium" {
+		t.Fatalf("gateway limits ignored: %+v", m.Thinking)
+	}
+	it.SupportsThinking = new(false)
+	if ToModelConfig(it).Reasoning {
+		t.Fatal("gateway disabled thinking")
 	}
 }
 

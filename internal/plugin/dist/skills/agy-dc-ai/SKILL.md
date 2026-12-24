@@ -8,7 +8,7 @@ description: Configure, monitor, and diagnose the local agy-dc-ai gateway that a
 Use this skill when the user asks to add DC AI models to Antigravity, refresh the DC AI model list, inspect gateway health, check cache hit rate / latency, or troubleshoot `agy-dc-ai`.
 
 ## 1. Read-Only Observability (MCP First)
-When the `agy-dc-ai-telemetry` MCP server is enabled, prefer:
+When the plugin’s `telemetry` MCP server is enabled, prefer these tools.
 - `dcai_status` — gateway uptime, endpoint, in-flight requests, DC AI models
 - `dcai_stats` — request totals, cache hit rate, TTFT/latency, per-model breakdown
 - `dcai_billing` — DC AI quota: window used/limit/remaining, daily quota, spendable balance, recent window costs

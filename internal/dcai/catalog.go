@@ -363,7 +363,7 @@ var (
 	reClaudeOpus45      = regexp.MustCompile(`^claude-opus-4-5(?:-|$)`)
 	reMistralReason     = regexp.MustCompile(`^mistral-(?:small-(?:latest|2603)|medium-(?:latest|3-5))(?:-|$)`)
 	reDeepSeekText      = regexp.MustCompile(`^deepseek-(?:chat|v3|v4(?:\.\d+)?-(?:flash|pro)|r1|coder|reasoner)(?:-|$)`)
-	reGeminiVision      = regexp.MustCompile(`^gemini-(?:2\.5|3|4)(?:[.-]|$)`)
+	reGeminiVision      = regexp.MustCompile(`^gemini-(?:2\.5|3|4|helium)(?:[.-]|$)`)
 	reTextOnlyDesc      = regexp.MustCompile(`(?i)\btext[- ]only\b|\btext input\b`)
 	reVisionDescription = regexp.MustCompile(`(?i)\b(vision|visual|multimodal|image input|input images?|accepts? images?|image understanding|image reasoning|text and image)\b`)
 )
@@ -411,6 +411,8 @@ var geminiLevels = map[string][]string{
 	"gemini-4-argon":               {"low", "medium", "high"},
 	"gemini-4-neon":                {"low", "medium", "high", "xhigh"},
 	"gemini-4-hydrogen":            {"low", "medium", "high", "xhigh"},
+	"gemini-helium":                {"low", "medium", "high", "xhigh"},
+	"gemini-4-helium":              {"low", "medium", "high", "xhigh"},
 	"gemini-3.8-flash":             {"low", "medium", "high"},
 	"gemini-3.6-flash":             {"minimal", "low", "medium", "high"},
 	"gemini-3.5-flash-lite":        {"minimal", "low", "medium", "high"},
@@ -430,6 +432,8 @@ var geminiDefaults = map[string]string{
 	"gemini-4-argon":               "medium",
 	"gemini-4-neon":                "high",
 	"gemini-4-hydrogen":            "high",
+	"gemini-helium":                "high",
+	"gemini-4-helium":              "high",
 	"gemini-3.8-flash":             "medium",
 	"gemini-3.6-flash":             "medium",
 	"gemini-3.5-flash-lite":        "minimal",
@@ -538,7 +542,7 @@ func FilterEfforts(values []string) []string {
 
 var reasoningKeywords = []string{
 	"think", "reason", "r1", "qwq", "qvq", "o1", "o3", "o4", "gpt-5", "gpt-6",
-	"gemini-2.5", "gemini-3", "gemini-4", "claude-opus-4", "claude-sonnet-4", "claude-opus-5",
+	"gemini-2.5", "gemini-3", "gemini-4", "gemini-helium", "claude-opus-4", "claude-sonnet-4", "claude-opus-5",
 	"claude-sonnet-5", "claude-haiku-4", "claude-haiku-5", "claude-fable", "claude-mythos",
 	"deepseek-v4", "grok-4", "glm-5", "mistral-small-latest", "mistral-small-2603",
 	"mistral-medium-3-5", "mistral-medium-latest", "sol", "terra", "luna", "astra",
@@ -823,20 +827,16 @@ func defaultEffortForModel(id string, efforts []string) string {
 // gateway metadata first, then the vendor ladder.
 func ThinkingCapability(it ModelItem) ([]string, string, bool) {
 	raw := append(append([]string{}, it.ReasoningOptions...), it.ReasoningEfforts...)
-	if declared := FilterEfforts(raw); len(declared) > 0 {
-		canDisable := contains(raw, "none")
-		def := strings.ToLower(strings.TrimSpace(it.DefaultReasoningEffort))
-		switch {
-		case def == "none" && canDisable:
-		case contains(declared, def):
-		default:
-			def = defaultEffortForModel(it.ID, declared)
-		}
-		return declared, def, canDisable
-	}
-	efforts := VendorEfforts(it.ID)
+	efforts := FilterEfforts(raw)
+	canDisable := contains(raw, "none")
 	if len(efforts) == 0 {
-		return []string{"high"}, "high", true
+		efforts = VendorEfforts(it.ID)
+		canDisable = VendorCanDisable(it.ID)
 	}
-	return efforts, defaultEffortForModel(it.ID, efforts), VendorCanDisable(it.ID)
+	// Some catalogs supply a default without enumerating the available levels.
+	def := strings.ToLower(strings.TrimSpace(it.DefaultReasoningEffort))
+	if !contains(efforts, def) && !(def == "none" && canDisable) {
+		def = defaultEffortForModel(it.ID, efforts)
+	}
+	return efforts, def, canDisable
 }
